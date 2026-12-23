@@ -17,3 +17,10 @@ overrides:
   '@scure/base': 2.4.0
   '@scure/bip32': 2.4.0
   '@scure/bip39': 2.4.0
+
+# 相依弱點（ADR-0235 M2 的 `pnpm audit --prod` 硬閘；2026-12-23）：react-native-svg 15 帶的 css-select 5 用 domutils 3／css-what 6，
+# 兩者都有平方時間的 DoS advisory（domutils ≤4.0.2、css-what <8.1.0）。上游還沒升，這裡把 css-select 導到 7（domutils ^4.0.2、css-what ^8），
+# 再把兩個底層釘到修好的版本。apps/mobile 用 react-native-svg 的 web 實作，沒有用到 SvgCss／SvgXml（css-select 只在那條路徑上）。
+  css-select: 7.0.0
+  domutils: '>=4.1.0'
+  css-what: '>=8.1.0'
