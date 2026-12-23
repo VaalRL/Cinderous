@@ -56,6 +56,21 @@ describe("SdkCall（ADR-0435）", () => {
     b.close();
   });
 
+  it("通話中再撥給別人：manager 不理，記著的對象仍是原本的人（ICE 路徑不會記錯人）", async () => {
+    const { a, b, bob, log } = setup();
+    a.startCall(bob, "audio");
+    await until(() => last(log.b) === "incoming");
+    b.accept();
+    await until(() => last(log.a) === "active" && last(log.b) === "active");
+    const carol = getPublicKey(generateSecretKey());
+    a.startCall(carol, "audio");
+    await new Promise((r) => setTimeout(r, 20));
+    expect((a as unknown as { peer: string | null }).peer).toBe(bob);
+    expect(log.a.some(([peer]) => peer === carol)).toBe(false);
+    a.close();
+    b.close();
+  });
+
   it("視訊：接通後換後鏡頭，用新的 facingMode 開鏡頭", async () => {
     const { a, b, bob, log, network } = setup();
     a.startCall(bob, "video");

@@ -60,7 +60,8 @@ export class SdkCall {
   }
 
   startCall(peer: PubkeyHex, media: CallMedia): void {
-    this.peer = peer;
+    // 不在這裡記 peer：通話中再撥，manager 會默默不理，先記下來會讓 onIcePath 記到錯的聯絡人（審查 2026-12-23）。
+    // 真的開始撥時 onState 會帶 peer 回來。
     void this.manager.startCall(peer, media).catch((e: unknown) => this.handlers.onError(String(e)));
   }
 
