@@ -692,7 +692,7 @@ export class WebRtcTransfer {
     peer.sending = true;
     const size = fileSizeOf(job.file);
     // ADR-0433 階段二：對方聽得懂新格式、而且收得下這個大小 → 用新格式
-    if (SEND_STREAM_FORMAT && size <= streamLimitFor(peer.peerStreamCaps)) {
+    if (SEND_STREAM_FORMAT && size <= streamLimitFor(peer.peerStreamCaps, job.origin !== undefined)) {
       this.sendViaStream(peerPk, peer, job, size);
       return;
     }

@@ -10,6 +10,7 @@ import {
   hashSource,
   type ByteChannel,
   type ReceivedEntry,
+  type StreamEntryHeader,
   type StreamEntry,
   type StreamingFileStore,
   type StreamReceiveProgress,
@@ -47,10 +48,30 @@ export function dcStreamCapabilities(hasDiskStore: boolean): string[] {
 }
 
 /** 對方宣告的能力能收多大的檔（新格式）；0＝不能用新格式 */
-export function streamLimitFor(peerCaps: readonly string[]): number {
-  if (peerCaps.includes(DC_STREAM_CAPABILITY_DISK)) return DC_STREAM_DISK_MAX_ENTRY_BYTES;
+export function streamLimitFor(peerCaps: readonly string[], hasOrigin = false): number {
+  // 儲存槽檔案（帶 origin，ADR-0161）收方一律放記憶體：落盤的 1 GiB 上限不適用，
+  // 超過 100 MiB 的改走舊格式，不要整個傳完才被拒（審查 2026-12-23）
+  if (peerCaps.includes(DC_STREAM_CAPABILITY_DISK)) return hasOrigin ? DC_STREAM_MAX_ENTRY_BYTES : DC_STREAM_DISK_MAX_ENTRY_BYTES;
   if (peerCaps.includes(DC_STREAM_CAPABILITY)) return DC_STREAM_MAX_ENTRY_BYTES;
   return 0;
+}
+
+/**
+ * 每個對象各自一組暫存 key：落盤暫存以整檔雜湊為 key，兩個人同時傳同一個檔案會寫進同一個暫存檔、
+ * 互相看到對方的續傳位置（審查 2026-12-23）。前綴取公鑰前 16 個 hex（64 位元），暫存檔名仍短於上限。
+ */
+export function scopeStreamStore(store: StreamingFileStore, peerPk: string): StreamingFileStore {
+  const k = (id: string) => `${peerPk.slice(0, 16)}_${id}`;
+  const scoped: StreamingFileStore = {
+    size: (id) => store.size(k(id)),
+    append: (id, bytes) => store.append(k(id), bytes),
+    read: (id) => store.read(k(id)),
+    readRange: (id, offset, length) => store.readRange(k(id), offset, length),
+    delete: (id) => store.delete(k(id)),
+  };
+  if (store.commit) scoped.commit = (id, info) => store.commit!(k(id), info);
+  if (store.localPath) scoped.localPath = (id) => store.localPath!(k(id));
+  return scoped;
 }
 
 export interface DcStreamHandlers {
@@ -132,9 +153,13 @@ export function createDcStream(
   };
   const stream = StreamTransfer.for(channel);
   stream.handle(DC_STREAM_PURPOSE, {
-    store: opts.store ?? new MemoryStreamingStore(),
+    store: opts.store ? scopeStreamStore(opts.store, peerPk) : new MemoryStreamingStore(),
     inlineBytes: DC_STREAM_INLINE_BYTES,
     maxEntryBytes: opts.store ? DC_STREAM_DISK_MAX_ENTRY_BYTES : DC_STREAM_MAX_ENTRY_BYTES,
+    // 儲存槽檔案收方放記憶體：超過 100 MiB 的在送資料之前就拒收（審查 2026-12-23）
+    accept(header: StreamEntryHeader) {
+      return !(metaString(header.meta, "origin", 200) !== undefined && header.size > DC_STREAM_MAX_ENTRY_BYTES);
+    },
     async onEntry(entry: ReceivedEntry) {
       const origin = metaString(entry.meta, "origin", 200);
       const name = metaString(entry.meta, "name", 255) ?? entry.id;

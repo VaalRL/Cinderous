@@ -937,4 +937,13 @@ describe("WebRtcTransfer 新格式送檔（ADR-0433 階段二）", () => {
     expect(firstBytes.some((b) => typeof b === "string" && b.includes("file-begin"))).toBe(true);
     expect(firstBytes).not.toContain(0xcb);
   });
+
+  it("對方宣告 s2、但是儲存槽檔案（帶 origin）超過 100 MiB：退回舊格式（收方放記憶體，1 GiB 不適用）", async () => {
+    const { t, peer, firstBytes } = await linked({ caps: ["s1", "s2"] });
+    const size = 101 * 1024 * 1024;
+    t.sendFile(peer, { name: "slot.bin", mime: "application/octet-stream", size, slice: async (o, l) => new Uint8Array(Math.min(l, size - o)) }, "tid-4", "slot:9");
+    await settle(5);
+    expect(firstBytes.some((b) => typeof b === "string" && b.includes("file-begin"))).toBe(true);
+    expect(firstBytes).not.toContain(0xcb);
+  });
 });

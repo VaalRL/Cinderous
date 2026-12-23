@@ -115,6 +115,22 @@ describe("新格式階段二（ADR-0433）", () => {
     expect(streamLimitFor([])).toBe(0);
     expect(dcStreamCapabilities(true)).toEqual(["s1", "s2"]);
     expect(dcStreamCapabilities(false)).toEqual(["s1"]);
+    // 儲存槽檔案（帶 origin）收方放記憶體：不適用落盤的 1 GiB
+    expect(streamLimitFor(["s1", "s2"], true)).toBe(DC_STREAM_MAX_ENTRY_BYTES);
+  });
+
+  it("落盤暫存依對象分開：兩個人同時傳同一個檔案（同一個雜湊）不會寫進同一份暫存", async () => {
+    const { MemoryStreamingStore, scopeStreamStore } = await import("./dc-stream.js");
+    const shared = new MemoryStreamingStore();
+    const alice = scopeStreamStore(shared, "a".repeat(64));
+    const carol = scopeStreamStore(shared, "c".repeat(64));
+    await alice.append("same-sha", new Uint8Array([1, 2, 3]));
+    await carol.append("same-sha", new Uint8Array([9]));
+    expect(await alice.size("same-sha")).toBe(3);
+    expect(await carol.size("same-sha")).toBe(1);
+    expect([...(await alice.read("same-sha"))]).toEqual([1, 2, 3]);
+    await carol.delete("same-sha");
+    expect(await alice.size("same-sha")).toBe(3);
   });
 
   /** 兩個 createDcStream 互接：A 送、B 收 */
@@ -182,5 +198,24 @@ describe("新格式階段二（ADR-0433）", () => {
     await a.sendFile({ id: "slot", origin: "slot:2", file: { name: "s.bin", mime: "x/y", size: bytes.length, slice: async (o, l) => bytes.subarray(o, o + l) } });
     expect(opened).toBe(false);
     expect(files[0]!.bytes?.length).toBe(bytes.length);
+  });
+
+  it("帶 origin 又超過 100 MiB：送資料之前就拒收（只讀了算雜湊那一遍）", async () => {
+    const { MemoryStreamingStore } = await import("./dc-stream.js");
+    const { a, files } = pair({ store: new MemoryStreamingStore(), openSink: () => null });
+    const size = DC_STREAM_MAX_ENTRY_BYTES + 1;
+    let read = 0;
+    const file = {
+      name: "s.bin",
+      mime: "x/y",
+      size,
+      slice: async (_o: number, l: number) => {
+        read += l;
+        return new Uint8Array(l);
+      },
+    };
+    await expect(a.sendFile({ id: "slot-big", origin: "slot:3", file })).rejects.toThrow(/對方沒收下/);
+    expect(files).toEqual([]);
+    expect(read).toBeLessThanOrEqual(size);
   });
 });
