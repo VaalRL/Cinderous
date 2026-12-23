@@ -116,11 +116,18 @@ describe("Data Channel — 檔案分塊與重組", () => {
     expect(msgs.slice(1).every((m) => m instanceof Uint8Array)).toBe(true);
   });
 
-  it("非法二進位框架交給 onError（不丟例外）", () => {
+  it("非法的分塊框（0x01 開頭但內容壞掉）交給 onError（不丟例外）", () => {
+    const onError = vi.fn();
+    const rx = new DataChannelReceiver({ onError });
+    rx.receive(new Uint8Array([0x01, 200, 0]));
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it("不認得的第一個位元組安靜丟掉（ADR-0433：之後的新格式不能在舊版對話裡跳 ⚠）", () => {
     const onError = vi.fn();
     const rx = new DataChannelReceiver({ onError });
     rx.receive(new Uint8Array([0xff, 0, 0]));
-    expect(onError).toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("空檔案在 begin 後即完成", async () => {

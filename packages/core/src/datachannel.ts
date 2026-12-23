@@ -13,7 +13,7 @@ export type DataMessage =
    * 送出的，節奏與心跳相同；閒置時每 5 分鐘才一則。收端若用固定的短窗判離線，會把
    * 「在線但閒置」的人誤判為離線。相容舊版：缺此欄位則退回預設容忍窗。
    */
-  | { t: "presence"; s: string; m: string; np: string; hb?: number }
+  | { t: "presence"; s: string; m: string; np: string; hb?: number; fx?: string[] }
   /**
    * `chunkSize`（ADR-0345）＝送出端的分塊大小。**收端據此把每塊直接寫進最終緩衝區的
    * `seq * chunkSize` 位移**，不必先把每塊留在 Map 裡再拼一次（省掉一整份檔案的複製）。
@@ -59,6 +59,15 @@ export const DC_PROTOCOL_VERSION = 2;
 export type RawData = string | ArrayBuffer | Uint8Array;
 
 const FRAME_CHUNK = 0x01;
+/** SDK `StreamTransfer` 框的第一個位元組（ADR-0433；SDK `STREAM_MAGIC`） */
+export const FRAME_STREAM = 0xcb;
+/**
+ * 能力宣告（ADR-0433）：`presence.fx` 帶這個＝聽得懂 SDK `StreamTransfer` 線路版本 1、用途 {@link DC_STREAM_PURPOSE}。
+ * 舊版收 `presence` 只取 `s`／`m`／`np`／`hb`，多的欄位安靜略過。
+ */
+export const DC_STREAM_CAPABILITY = "s1";
+/** `StreamTransfer` 上一般檔案的用途名 */
+export const DC_STREAM_PURPOSE = "cinder.file";
 
 /** 把 ArrayBuffer/Uint8Array 正規化為 Uint8Array（不複製）。 */
 function asBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
@@ -281,13 +290,14 @@ export function encodeTyping(): string {
  * 編碼一則在線狀態訊息（ADR-0088：P2P 通道可用時把心跳卸載中繼，不再明簽廣播上線）。
  * `cadenceMs`＝自報的信標節奏（ADR-0109）；省略則收端退回預設容忍窗（相容舊版）。
  */
-export function encodeDcPresence(s: string, m: string, np: string, cadenceMs?: number): string {
+export function encodeDcPresence(s: string, m: string, np: string, cadenceMs?: number, fx?: readonly string[]): string {
   return JSON.stringify({
     t: "presence",
     s,
     m,
     np,
     ...(cadenceMs !== undefined ? { hb: cadenceMs } : {}),
+    ...(fx && fx.length > 0 ? { fx: [...fx] } : {}),
   } satisfies DataMessage);
 }
 
@@ -408,7 +418,11 @@ export interface DataChannelHandlers {
   onNudge?: () => void;
   onTyping?: () => void;
   /** 經 P2P 通道收到對方在線狀態（ADR-0088 (e)：心跳卸載中繼）。 */
-  onPresence?: (p: { s: string; m: string; np: string; hb?: number }) => void;
+  onPresence?: (p: { s: string; m: string; np: string; hb?: number; fx?: string[] }) => void;
+  /**
+   * SDK `StreamTransfer` 的框（第一個位元組 {@link FRAME_STREAM}；ADR-0433）。沒接＝安靜丟掉（不報 ⚠）。
+   */
+  onStreamFrame?: (bytes: Uint8Array) => void;
   onFile?: (file: ReceivedFile) => void;
   /**
    * 收檔進度（ADR-0363）：`received` 是**目前為止已知存在的位元組數**，續傳時含斷點之前的部分。
@@ -588,7 +602,10 @@ export class DataChannelReceiver {
   receive(raw: RawData): void {
     // 二進位資料 = 檔案分塊框架；字串 = JSON 控制訊息。
     if (typeof raw !== "string") {
-      this.receiveChunk(raw);
+      // ADR-0433：依第一個位元組分流。0x01＝舊格式分塊；0xCB＝SDK StreamTransfer；其他一律安靜丟掉，不報 ⚠
+      const bytes = asBytes(raw);
+      if (bytes[0] === FRAME_CHUNK) this.receiveChunk(raw);
+      else if (bytes[0] === FRAME_STREAM) this.handlers.onStreamFrame?.(bytes);
       return;
     }
 
@@ -608,7 +625,17 @@ export class DataChannelReceiver {
         this.handlers.onTyping?.();
         return;
       case "presence":
-        this.handlers.onPresence?.({ s: msg.s, m: msg.m, np: msg.np, ...(msg.hb !== undefined ? { hb: msg.hb } : {}) });
+        {
+          // fx 來自對方（遠端可控）：只收短字串，最多 8 個
+          const fx = Array.isArray(msg.fx) ? msg.fx.filter((x): x is string => typeof x === "string" && x.length <= 16).slice(0, 8) : [];
+          this.handlers.onPresence?.({
+            s: msg.s,
+            m: msg.m,
+            np: msg.np,
+            ...(msg.hb !== undefined ? { hb: msg.hb } : {}),
+            ...(fx.length > 0 ? { fx } : {}),
+          });
+        }
         return;
       case "file-resume":
         // 對方（收端）告訴我它已經有多少位元組了（ADR-0355）。收到就代表對端是新版。

@@ -3,6 +3,9 @@ import {
   createSignal,
   DataChannelReceiver,
   encodeDcPresence,
+  createDcStream,
+  DC_STREAM_CAPABILITY,
+  type DcStream,
   asFileStream,
   fileSizeOf,
   fileBeginMessage,
@@ -107,6 +110,10 @@ interface PeerConn {
   sending: boolean;
   /** 自己的 offer 正在產生、還沒設成本地描述（ADR-0384：判斷 offer 有沒有撞在一起）。 */
   makingOffer: boolean;
+  /** 新格式的收方（ADR-0433 階段一）：第一個 0xCB 框到時才建立 */
+  stream?: DcStream | undefined;
+  /** 對方在 presence 宣告過聽得懂新格式（ADR-0433）。階段一只記下來，送檔仍用舊格式 */
+  peerStreamCapable: boolean;
 }
 
 /**
@@ -241,7 +248,7 @@ export class WebRtcTransfer {
   sendPresence(peerPk: PubkeyHex, p: { s: string; m: string; np: string; hb?: number }): boolean {
     const peer = this.peers.get(peerPk);
     if (peer?.dc && peer.dc.readyState === "open") {
-      peer.dc.send(encodeDcPresence(p.s, p.m, p.np, p.hb));
+      peer.dc.send(encodeDcPresence(p.s, p.m, p.np, p.hb, [DC_STREAM_CAPABILITY])); // ADR-0433：宣告聽得懂新格式
       return true;
     }
     return false;
@@ -361,7 +368,13 @@ export class WebRtcTransfer {
               this.handlers.onIncomingProgress?.(peerPk, id, received, size),
             ),
           onTyping: () => this.handlers.onTyping?.(peerPk),
-          onPresence: (p) => this.handlers.onPresence?.(peerPk, p),
+          onPresence: (p) => {
+            conn.peerStreamCapable = p.fx?.includes(DC_STREAM_CAPABILITY) ?? false;
+            const { fx: _fx, ...presence } = p;
+            this.handlers.onPresence?.(peerPk, presence);
+          },
+          // ADR-0433 階段一：新格式的框交給 SDK StreamTransfer（第一次用到才建）
+          onStreamFrame: (bytes) => this.streamOf(peerPk, conn).feed(bytes),
           onError: (reason) => this.handlers.onError(peerPk, reason),
           // 續傳協商（ADR-0355）。`reply` 恆接：它同時承載能力回執，沒有宿主的
           // `resumeOffset` 也要回（have=0），否則整檔校驗永遠用不上。
@@ -390,6 +403,7 @@ export class WebRtcTransfer {
       negotiatedAt: undefined,
       resumeWaiters: new Map(),
       peerUnderstandsV2: false,
+      peerStreamCapable: false,
       sending: false,
       makingOffer: false,
       candBatch: new CandidateBatch(),
@@ -461,6 +475,22 @@ export class WebRtcTransfer {
   private ownPk: PubkeyHex | undefined;
   private readonly seenSignals = new Set<string>();
 
+  /** 這條通道上新格式的收方（ADR-0433 階段一）；控制框經同一條通道送回 */
+  private streamOf(peerPk: PubkeyHex, peer: PeerConn): DcStream {
+    peer.stream ??= createDcStream(
+      peerPk,
+      (data) => {
+        if (peer.dc?.readyState === "open") peer.dc.send(data as Uint8Array<ArrayBuffer>);
+      },
+      {
+        onFile: (file) => this.handlers.onIncoming(peerPk, file),
+        onProgress: (id, received, size) =>
+          this.throttled(id, received, size, () => this.handlers.onIncomingProgress?.(peerPk, id, received, size)),
+      },
+    );
+    return peer.stream;
+  }
+
   private attachChannel(peerPk: PubkeyHex, peer: PeerConn, dc: RTCDataChannel): void {
     peer.dc = dc;
     dc.binaryType = "arraybuffer"; // 檔案分塊以二進位框架送達（省 base64 膨脹）
@@ -478,6 +508,8 @@ export class WebRtcTransfer {
     dc.onopen = onOpen;
     dc.onclose = () => {
       peer.pathTracker.reset();
+      peer.stream?.close(); // ADR-0433：進行中的新格式工作階段算中斷
+      peer.stream = undefined;
       this.handlers.onConnectionState?.(peerPk, false); // ADR-0213：直連中斷
     };
     dc.onerror = () => this.handlers.onError(peerPk, "資料通道錯誤");

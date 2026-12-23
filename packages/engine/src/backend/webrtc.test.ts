@@ -766,3 +766,70 @@ describe("WebRtcTransfer 收檔串流落盤接線（ADR-0347）", () => {
     expect(Buffer.from(assembled).equals(Buffer.from(payload))).toBe(true);
   });
 });
+
+describe("WebRtcTransfer 新格式收檔與能力宣告（ADR-0433 階段一）", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("送 presence 帶 fx: [s1]；收到對方 presence 的 fx 不往上層傳", () => {
+    vi.stubGlobal("RTCPeerConnection", FakePc);
+    const sent: unknown[] = [];
+    const presences: unknown[] = [];
+    const t = new WebRtcTransfer(generateSecretKey(), {
+      publishSignal: () => {},
+      onOutgoingProgress: () => {},
+      onIncoming: () => {},
+      onError: () => {},
+      onPresence: (_pk, p) => presences.push(p),
+    });
+    const peer = getPublicKey(generateSecretKey());
+    t.connect(peer);
+    const dc = lastDc!;
+    dc.readyState = "open";
+    dc.send = ((m: unknown) => sent.push(m)) as never;
+    dc.onopen!();
+    expect(t.sendPresence(peer, { s: "online", m: "", np: "", hb: 1000 })).toBe(true);
+    expect(JSON.parse(sent.at(-1) as string)).toMatchObject({ t: "presence", fx: ["s1"] });
+    dc.onmessage!({ data: JSON.stringify({ t: "presence", s: "online", m: "", np: "", fx: ["s1"] }) });
+    expect(presences).toEqual([{ s: "online", m: "", np: "" }]);
+  });
+
+  it("對方用新格式送來的檔：經 SDK StreamTransfer 收下，交給 onIncoming；控制框經同一條通道送回", async () => {
+    vi.stubGlobal("RTCPeerConnection", FakePc);
+    const { StreamTransfer, streamBytesEntry: bytesEntry } = await import("@cinderous/core");
+    const received: ReceivedFile[] = [];
+    const errors: string[] = [];
+    const t = new WebRtcTransfer(generateSecretKey(), {
+      publishSignal: () => {},
+      onOutgoingProgress: () => {},
+      onIncoming: (_pk, f) => received.push(f),
+      onError: (_pk, r) => errors.push(r),
+    });
+    const peer = getPublicKey(generateSecretKey());
+    t.connect(peer);
+    const dc = lastDc!;
+    dc.readyState = "open";
+    const back = new Set<(d: Uint8Array) => void>();
+    // App → 送方：控制框
+    dc.send = ((m: Uint8Array) => {
+      const copy = new Uint8Array(m);
+      queueMicrotask(() => back.forEach((l) => l(copy)));
+    }) as never;
+    dc.onopen!();
+    const sender = StreamTransfer.for({
+      peerPublicKey: "app",
+      send: async (data) => {
+        const copy = data.slice().buffer;
+        queueMicrotask(() => dc.onmessage!({ data: copy }));
+      },
+      onMessage: (l) => {
+        back.add(l);
+        return () => back.delete(l);
+      },
+    });
+    const result = await sender.send([bytesEntry("tid-9", new TextEncoder().encode("hi"), { name: "hi.txt", mime: "text/plain" })], { purpose: "cinder.file" });
+    expect(result.results).toEqual([{ status: "ok" }]);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ id: "tid-9", name: "hi.txt", mime: "text/plain", size: 2 });
+    expect(errors).toEqual([]);
+  });
+});
