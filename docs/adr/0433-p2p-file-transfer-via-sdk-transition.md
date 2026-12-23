@@ -164,3 +164,23 @@ App 已經用 `@cinderous/client` v0.95.0。信令（kind 21000）與 relay 檔�
   所以能力字串 `s1` 的意思是「新格式、單檔 100 MiB 以內」。落盤補上後宣告新的能力字串，送方只在對方宣告過、且檔案不超過該能力的上限時才用新格式；超過就走舊格式。
 - **還沒做（階段二之前要做）**：通道一開就送一則 `presence`（現在要等下一次心跳，閒置時最多 5 分鐘）；落盤暫存與開機清理；送方。
 - 測試：core 8 項（真的 SDK 送方經假通道送小檔、9 MiB 大檔、超過上限拒收、meta 消毒、別的用途拒收、分流、`fx` 解析、舊讀者相容），engine 2 項（`fx` 送出與不往上傳、新格式檔經 `webrtc.ts` 收下）。
+
+### 階段二（2026-12-23，草稿 PR；真機互傳驗收通過後才合併）
+
+- **落盤暫存**：`packages/engine/src/storage/opfs-stream-store.ts`，SDK `StreamingFileStore` 的 OPFS 實作。
+  - 檔名 `cinder-inbox/stream-<雜湊>.part`：開機清理（`sweepInboxFiles`，24 小時）順便收掉沒傳完的半截檔。
+  - 同一個檔案的寫入共用一個開著的 writable（OPFS 每次 `createWritable({ keepExistingData: true })` 都複製整個檔案，每塊重開會是 O(n²)）。
+    代價：寫到一半 App 被殺，還沒關檔的那一段會丟，續傳從上次關檔處開始（正確，只是重送一段）。
+  - 沒有 OPFS 就用記憶體暫存，只宣告 `s1`。Tauri 桌面版也在 webview 的 OPFS 暫存。
+- **收齊後**：大檔從暫存複製進 App 原本的落腳處（`OpenFileSink`：OPFS 或 Tauri 原生暫存區），之後的另存流程不變。
+  代價是大檔多寫一次磁碟；換到的是 UI 與另存完全不用改。帶 `origin` 的儲存槽檔案與 8 MiB 以下的小檔照舊交出位元組。
+- **能力**：`s1`＝新格式、記憶體暫存、單檔 100 MiB；`s2`＝新格式、落盤暫存、單檔 1 GiB（同舊格式）。有落盤暫存就宣告兩個。
+- **通道一開就送在線狀態**（`onChannelOpen` → `sendPresenceState`，只送聯絡人）：對方馬上知道能力，不必等最多 5 分鐘的心跳。
+  隱身時不送，對方就照舊用舊格式送來。
+- **送方**：對方宣告過能力、檔案又不超過那個能力的上限時，`flush` 改走 `DcStream.sendFile`（SDK `StreamTransfer`，整檔雜湊用 `hashSource` 分段算）；
+  其他情況照舊。中斷（`StreamInterruptedError`）排回 outbox，通道再開時重送，大檔由 SDK 續傳；其他失敗同舊格式回報。
+  新格式的框經 `sendWithBackpressure`：緩衝超過 1 MiB 就等排空（事件＋250 ms 保險計時器）。
+- `webrtc.ts` 的 `SEND_STREAM_FORMAT = true`：真機驗收出問題時改成 false 就退回只送舊格式（收仍兩種都收）。
+- 已知限制：通道剛開、還沒收到對方在線狀態之前就排著的檔，照舊用舊格式送；續傳時的進度只算這次送的部分（從 0 開始顯示）。
+- 測試：`dc-stream.test.ts` +4、`webrtc.test.ts` +5、`opfs-stream-store.test.ts` 6。
+- **待真機驗收**：新版之間互傳小檔、9 MiB、200 MiB（走 `s2`）、傳到一半斷線再續傳；新版與 v0.0.24 互傳（新版要照舊用舊格式送）。

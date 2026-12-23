@@ -833,3 +833,108 @@ describe("WebRtcTransfer 新格式收檔與能力宣告（ADR-0433 階段一）"
     expect(errors).toEqual([]);
   });
 });
+
+describe("WebRtcTransfer 新格式送檔（ADR-0433 階段二）", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** App 當送方；另一端是 SDK 的 StreamTransfer（收方） */
+  async function linked(opts: { caps?: string[]; store?: boolean } = {}) {
+    vi.stubGlobal("RTCPeerConnection", FakePc);
+    const core = await import("@cinderous/core");
+    const progress: Array<[number, number]> = [];
+    const errors: string[] = [];
+    const opened: string[] = [];
+    const t = new WebRtcTransfer(
+      generateSecretKey(),
+      {
+        publishSignal: () => {},
+        onOutgoingProgress: (_pk, _id, sent, size) => progress.push([sent, size]),
+        onIncoming: () => {},
+        onError: (_pk, r) => errors.push(r),
+        onChannelOpen: (pk) => opened.push(pk),
+      },
+      undefined,
+      undefined,
+      opts.store ? new core.MemoryStreamingStore() : undefined,
+    );
+    const peer = getPublicKey(generateSecretKey());
+    t.connect(peer);
+    const dc = lastDc!;
+    dc.readyState = "open";
+    const firstBytes: Array<number | string> = [];
+    const toReceiver = new Set<(d: Uint8Array) => void>();
+    dc.send = ((m: string | ArrayBuffer | Uint8Array) => {
+      if (typeof m === "string") {
+        firstBytes.push(m);
+        return;
+      }
+      const copy = new Uint8Array(m instanceof ArrayBuffer ? m : m.slice()).slice();
+      firstBytes.push(copy[0]!);
+      queueMicrotask(() => toReceiver.forEach((l) => l(copy)));
+    }) as never;
+    dc.onopen!();
+    if (opts.caps) dc.onmessage!({ data: JSON.stringify({ t: "presence", s: "online", m: "", np: "", fx: opts.caps }) });
+    const got: Array<{ id: string; name: unknown; bytes: Uint8Array }> = [];
+    const receiver = core.StreamTransfer.for({
+      peerPublicKey: "app",
+      send: async (data) => {
+        const copy = data.slice().buffer;
+        queueMicrotask(() => dc.onmessage!({ data: copy }));
+      },
+      onMessage: (l) => {
+        toReceiver.add(l);
+        return () => toReceiver.delete(l);
+      },
+    });
+    receiver.handle("cinder.file", {
+      store: new core.MemoryStreamingStore(),
+      async onEntry(e) {
+        got.push({ id: e.id, name: e.meta.name, bytes: e.bytes ?? (await e.read()) });
+      },
+    });
+    return { t, peer, dc, firstBytes, got, progress, errors, opened };
+  }
+
+  it("通道一開就呼叫 onChannelOpen（宿主趁這時宣告能力）", async () => {
+    const { opened, peer } = await linked();
+    expect(opened).toEqual([peer]);
+  });
+
+  it("有落盤暫存：presence 宣告 s1 與 s2", async () => {
+    const { t, peer, firstBytes } = await linked({ store: true });
+    t.sendPresence(peer, { s: "online", m: "", np: "" });
+    expect(JSON.parse(firstBytes.at(-1) as string)).toMatchObject({ fx: ["s1", "s2"] });
+  });
+
+  it("對方宣告 s1：小檔用新格式送（0xCB 框），收方收到原內容，進度到 100%", async () => {
+    const { t, peer, firstBytes, got, progress, errors } = await linked({ caps: ["s1"] });
+    const payload = new TextEncoder().encode("hello stream");
+    t.sendFile(peer, { name: "a.txt", mime: "text/plain", bytes: payload }, "tid-1");
+    await settle();
+    expect(errors).toEqual([]);
+    expect(firstBytes.filter((b) => typeof b === "string" && b.includes("file-begin"))).toEqual([]);
+    expect(firstBytes.every((b) => typeof b === "string" || b === 0xcb)).toBe(true);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ id: "tid-1", name: "a.txt" });
+    expect(new TextDecoder().decode(got[0]!.bytes)).toBe("hello stream");
+    expect(progress.at(-1)).toEqual([payload.length, payload.length]);
+  });
+
+  it("對方沒宣告能力：照舊用舊格式（file-begin）", async () => {
+    const { t, peer, firstBytes, got } = await linked();
+    t.sendFile(peer, { name: "a.txt", mime: "text/plain", bytes: new Uint8Array([1, 2, 3]) }, "tid-2");
+    await settle();
+    expect(firstBytes.some((b) => typeof b === "string" && b.includes("file-begin"))).toBe(true);
+    expect(firstBytes).not.toContain(0xcb);
+    expect(got).toEqual([]);
+  });
+
+  it("對方只宣告 s1、檔案超過 100 MiB：退回舊格式", async () => {
+    const { t, peer, firstBytes } = await linked({ caps: ["s1"] });
+    const size = 101 * 1024 * 1024;
+    t.sendFile(peer, { name: "big.bin", mime: "application/octet-stream", size, slice: async (o, l) => new Uint8Array(Math.min(l, size - o)) }, "tid-3");
+    await settle(5);
+    expect(firstBytes.some((b) => typeof b === "string" && b.includes("file-begin"))).toBe(true);
+    expect(firstBytes).not.toContain(0xcb);
+  });
+});
