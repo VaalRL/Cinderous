@@ -27,6 +27,12 @@ describe("relay 正規化與去重（ADR-0039）", () => {
     expect(normalizeRelay("garbage")).toBeUndefined();
   });
 
+  it("normalizeRelay 與 SDK 同一份（ADR-0430）：拒絕帶帳密的網址、去掉 #片段、保留路徑", () => {
+    expect(normalizeRelay("wss://user:pw@relay.example")).toBeUndefined();
+    expect(normalizeRelay("wss://relay.example/s/1#x")).toBe("wss://relay.example/s/1");
+    expect(normalizeRelay("wss://Relay.Example/s/AB/")).toBe("wss://relay.example/s/AB");
+  });
+
   it("dedupeRelays：正規化後去重、保留順序", () => {
     expect(dedupeRelays(["wss://a.com", "wss://a.com/", "wss://B.com", "bad"])).toEqual([
       "wss://a.com",

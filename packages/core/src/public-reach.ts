@@ -8,6 +8,8 @@
 // 關掉＝發一顆較新的空清單／`{}` 取代舊的（可取代事件只留最新一顆）。content 為空的 10050／10002
 // 要靠錨點的 purge 修正才存得住（ADR-0382 §7，錨點 2026-10-14 已部署）。
 
+import { dmRelayListTemplate, parseDmRelayList, relayListTemplate } from "@cinderous/client/durability";
+
 import type { NostrEvent } from "./event.js";
 import type { SecretKey } from "./keys.js";
 import { finalizeEvent } from "./sign.js";
@@ -20,33 +22,22 @@ export const OUTBOX_RELAY_LIST_KIND = 10002;
 export const PUBLIC_PROFILE_KIND = 0;
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
-const isRelayUrl = (url: string): boolean => /^wss?:\/\/\S+$/i.test(url);
 
-/** kind 10050：`urls` 每座一個 `relay` 標籤；空陣列＝清空（不讓人寄）。 */
+// 10050／10002 的格式與網址正規化交給 SDK 的 durability（ADR-0430）；這裡只負責用 App 的金鑰簽章。
+
+/** kind 10050：`urls` 每座一個 `relay` 標籤（正規化、去重、不合法的丟掉）；空陣列＝清空（不讓人寄）。 */
 export function buildInboxRelayList(sk: SecretKey, urls: readonly string[], now = nowSec()): NostrEvent {
-  return finalizeEvent(
-    { kind: INBOX_RELAY_LIST_KIND, created_at: now, tags: urls.map((u) => ["relay", u]), content: "" },
-    sk,
-  );
+  return finalizeEvent(dmRelayListTemplate(urls, { createdAt: now }), sk);
 }
 
-/** 讀 kind 10050 的中繼清單（去重、只留 ws/wss）；不是 10050 回 null。 */
+/** 讀 kind 10050 的中繼清單（正規化、去重、只留 ws/wss）；不是 10050 回 null。 */
 export function readInboxRelayList(event: NostrEvent): string[] | null {
-  if (event.kind !== INBOX_RELAY_LIST_KIND) return null;
-  const out: string[] = [];
-  for (const t of event.tags) {
-    const url = t[0] === "relay" ? t[1] : undefined;
-    if (url !== undefined && isRelayUrl(url) && !out.includes(url)) out.push(url);
-  }
-  return out;
+  return parseDmRelayList(event);
 }
 
 /** kind 10002：`writeUrls` 標 write（我的 kind 0 放在那裡）；不列 read——私訊收件看 10050。 */
 export function buildOutboxRelayList(sk: SecretKey, writeUrls: readonly string[], now = nowSec()): NostrEvent {
-  return finalizeEvent(
-    { kind: OUTBOX_RELAY_LIST_KIND, created_at: now, tags: writeUrls.map((u) => ["r", u, "write"]), content: "" },
-    sk,
-  );
+  return finalizeEvent(relayListTemplate(writeUrls.map((url) => ({ url, read: false, write: true })), { createdAt: now }), sk);
 }
 
 /** kind 0：只放 `name`；`null`＝清空（`{}`）。 */
