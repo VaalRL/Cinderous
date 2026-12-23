@@ -1,6 +1,6 @@
 # 0428. `cinder` CLI 的外部子指令轉接（`cinder <名稱>` → PATH 上的 `cinder-<名稱>`）
 
-- 狀態：提議中 (Proposed)——只定規則，尚未實作
+- 狀態：已接受（2026-12-23 實作，見文末「實作紀錄」）
 - 日期：2026-12-23
 - 相關文件：ADR-0098（無頭 CLI＋AI 接取邊界）、ADR-0404（CLI 的 agent 私人頻道）、ADR-0405（CLI 發布與說明）；
   cinderous-sdk ADR 0145（Cinderous ABeacomm 提案）
@@ -54,3 +54,20 @@
   `cinder` 本身不提升權限、不傳私鑰，風險等同使用者直接執行該程式。
 - 後續行動 / 待辦：實作時改 `apps/cli/src/args.ts`／`main.ts` 並補測試；`ask --approve` 的核准協定抽進 cinderous-sdk 後，
   `apps/cli` 改用 SDK 的版本（另開 ADR）。
+
+## 實作紀錄（2026-12-23）
+
+- `apps/cli/src/args.ts`：`parseArgs` 最先看**第一個 token**（`argv[0]`）：不是旗標、也不是內建指令時，
+  名稱合法（`[a-z0-9][a-z0-9-]{0,63}`）就回 `{ cmd: "external", name, args: argv.slice(1) }`，不合法報「未知指令」。
+  - 只看第一個 token、不看「第一個位置參數」：`cinder --relay x foo` 的旗標屬於 `cinder`，不知道該不該一起轉交，乾脆不轉。
+- `apps/cli/src/external.ts`：
+  - `findExternal`：依 PATH 順序找；**PATH 的空項目（目前目錄）不找**，避免在不信任的目錄被同名程式劫持。
+  - **修正 §1**：Windows 依 `PATHEXT` 只找 `.exe`／`.com`，**不找 `.cmd`／`.bat`**。Node 不經 shell 執行不了批次檔，
+    經 shell 又會讓參數被 `cmd.exe` 解讀（CVE-2024-27980 一類），與 §5「不經 shell」衝突。外部子指令在 Windows 要是原生執行檔
+    （ABeacomm 本來就是）。
+  - `runExternal`：`spawn(path, args, { stdio: "inherit", shell: false })`，回子行程結束碼（被訊號結束回 1）；
+    執行期間 `cinder` 忽略 SIGINT，由子行程決定怎麼結束。
+- `main.ts`：在讀私鑰之前分派；找不到 → `✖ 未知指令：<名稱>（…PATH 上也找不到 cinder-<名稱>…）`，結束碼 64。
+- 測試：`args.test.ts` 2 項（轉交與不合法名稱）、`external.test.ts` 5 項（PATH 順序、空項目、PATHEXT、參數原封不動與結束碼、執行失敗）。
+- 手動驗證：把 ABeacomm 的 release 執行檔放上 PATH，`cinder abeacomm --version`／`--help` 印出 ABeacomm 自己的內容，
+  `cinder abeacomm bogus` 回 ABeacomm 的 64。

@@ -17,6 +17,7 @@ import { LocalStorage, MemoryStorage, type RelayChatBackend } from "@cinderous/e
 import { applyAgentSetup, ask, askReport, exitCodeForError, listenEvents, sendAndConfirm, type AgentIo } from "./agent.js";
 import { createCliBackend } from "./backend.js";
 import { ArgError, HELP, parseArgs, type AgentOptions, type Command, type NsecSource } from "./args.js";
+import { findExternal, runExternal } from "./external.js";
 import { HOST, portBusyMessage, startServer } from "./serve.js";
 import { installMemoryKv, installStateDir, openStateDir, resolveName, StateDirError } from "./state-dir.js";
 
@@ -128,6 +129,17 @@ async function run(cmd: Command): Promise<number> {
     // 建置時由 esbuild `define` 注入（build.mjs，ADR-0227 P2）；直接用 tsx 跑原始碼時沒有它。
     console.log(typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev");
     return 0;
+  }
+
+  // 外部子指令（ADR-0428）：不讀私鑰、不轉交私鑰；參數原封不動。必須在 loadNsec 之前分派。
+  if (cmd.cmd === "external") {
+    const path = findExternal(cmd.name, { env: process.env, platform: process.platform });
+    if (!path) {
+      throw new ArgError(
+        `未知指令：${cmd.name}（不是內建指令，PATH 上也找不到 cinder-${cmd.name}；可用：whoami / send / listen / ask / keygen / serve）`,
+      );
+    }
+    return await runExternal(path, cmd.args);
   }
 
   // serve **不需要私鑰**：它只送靜態資源，私鑰全程在瀏覽器裡。必須在 loadNsec 之前分派。
