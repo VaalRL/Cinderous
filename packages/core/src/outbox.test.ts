@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NostrEvent } from "./event.js";
-import { classifyOk, okRetryElsewhere, Outbox, type OutboxOptions } from "./outbox.js";
+import { classifyOk, okBorrowed, okRetryElsewhere, Outbox, type OutboxOptions } from "./outbox.js";
 
 const ev = (id: string): NostrEvent =>
   ({ id, pubkey: "p", created_at: 0, kind: 1059, tags: [], content: "", sig: "" }) as NostrEvent;
@@ -28,9 +28,10 @@ describe("classifyOk", () => {
     expect(classifyOk(false, "error: try again")).toBe("retry");
     expect(classifyOk(false, "")).toBe("retry");
   });
-  it("blocked / invalid / pow / restricted / mute → permanent", () => {
-    for (const m of ["blocked: spam", "invalid: bad sig", "pow: need 20", "restricted:", "mute: quiet"]) {
-      expect(classifyOk(false, m)).toBe("permanent");
+  it("invalid → permanent；blocked / pow / restricted / mute → elsewhere（這座不收、別座可能收，ADR-0429）", () => {
+    expect(classifyOk(false, "invalid: bad sig")).toBe("permanent");
+    for (const m of ["blocked: spam", "pow: need 20", "restricted: members only", "mute: quiet"]) {
+      expect(classifyOk(false, m), m).toBe("elsewhere");
     }
   });
 });
@@ -137,20 +138,52 @@ describe("依中繼詞元分類（ADR-0378；ADR-0376、SDK ADR 0040）", () => 
     expect(okRetryElsewhere("rate-limited: events: 發送過於頻繁")).toBe(false);
   });
 
-  it("invalid／not-allowed／too-large／stale 等其他 blocked → 永久失敗（與 v0.0.18 相同）", () => {
-    for (const m of [
-      "invalid: expired: 事件已過期",
-      "invalid: bad-signature: 簽章驗證失敗",
-      "blocked: not-allowed: 非本企業成員（allowlist）",
-      "blocked: kind-disabled: 此事件類型已被政策停用",
-      "blocked: too-large: 事件過大",
-      "blocked: stale: 這個位址已有較新的事件",
-      "blocked: 取代事件遭拒（配額/大小/較舊）",
-      "blocked: 非本企業成員（allowlist）",
-    ]) {
+  it("invalid／stale → 永久失敗；not-allowed／kind-disabled／too-large 等政策拒收 → 改用其他座試一次（ADR-0429）", () => {
+    for (const m of ["invalid: expired: 事件已過期", "invalid: bad-signature: 簽章驗證失敗", "blocked: stale: 這個位址已有較新的事件"]) {
       expect(classifyOk(false, m), m).toBe("permanent");
       expect(okRetryElsewhere(m), m).toBe(false);
     }
+    for (const m of [
+      "blocked: not-allowed: 非本企業成員（allowlist）",
+      "blocked: kind-disabled: 此事件類型已被政策停用",
+      "blocked: too-large: 事件過大",
+      "blocked: 取代事件遭拒（配額/大小/較舊）",
+      "blocked: 非本企業成員（allowlist）",
+    ]) {
+      expect(classifyOk(false, m), m).toBe("elsewhere");
+      expect(okRetryElsewhere(m), m).toBe(true);
+    }
+  });
+
+  it("pow → 同一座不重送，改用其他座（SDK ADR 0147）", () => {
+    expect(classifyOk(false, "pow: difficulty: 需要難度 8")).toBe("elsewhere");
+  });
+
+  it("政策拒收：改用其他座試一次；別座也拒收才判失敗", () => {
+    const calls: [string, unknown][] = [];
+    const dropped: string[] = [];
+    const { box } = harness({ send: (e, o) => calls.push([e.id, o]), onDrop: (e) => dropped.push(e.id) });
+    box.enqueue(ev("a"));
+    box.pump();
+    box.onOk("a", false, "blocked: not-allowed: 非本企業成員");
+    // 不是暫時性的錯：不退避，立刻改送
+    expect(calls).toEqual([["a", undefined], ["a", { elsewhere: true }]]);
+    expect(dropped).toEqual([]);
+    box.onOk("a", false, "blocked: not-allowed: 非本企業成員");
+    expect(dropped).toEqual(["a"]);
+    expect(box.size).toBe(0);
+  });
+
+  it("借用（OK true ＋ warning: borrowed）：算送達，另外送一份到其他座（ADR-0429）", () => {
+    expect(okBorrowed(true, "warning: borrowed: 7200: 只保存 2 小時")).toBe(true);
+    expect(okBorrowed(true, "")).toBe(false);
+    const calls: [string, unknown][] = [];
+    const { box } = harness({ send: (e, o) => calls.push([e.id, o]) });
+    box.enqueue(ev("a"));
+    box.pump();
+    box.onOk("a", true, "warning: borrowed: 7200: 只保存 2 小時");
+    expect(box.size).toBe(0);
+    expect(calls).toEqual([["a", undefined], ["a", { elsewhere: true }]]);
   });
 
   it("duplicate（OK true 或舊中繼的 OK false）→ confirmed", () => {

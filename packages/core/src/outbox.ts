@@ -7,40 +7,46 @@
 // 設計原則：絕不「誤判失敗」。觀察不到 OK 的路徑（例如未接 OK 的座）在 inflightTtl 後
 // 靜默視為已送達（不回報失敗）；只有 relay 明確拒收（或超過重試上限）才回報 onDrop。
 
+import { classifyRelayMessage } from "@cinderous/client/protocol";
+
 import type { NostrEvent } from "./event.js";
 
-/** relay OK 回覆的分類。 */
-export type OkVerdict = "confirmed" | "retry" | "permanent";
-
 /**
- * 「中繼滿了」的詞元（ADR-0378；ADR-0376、SDK ADR 0040）：`blocked: ceiling: …`（這顆 DO 的空間已滿）、
- * `blocked: quota: …`（這位作者的配額已滿）。不是這則事件的錯，稍後重試、或改寄其他座都有機會收下。
+ * relay OK 回覆的分類（ADR-0429；SDK ADR 0147：以 SDK `classifyRelayMessage` 的兩軸為唯一標準）。
+ * - `confirmed`：收下（含 `duplicate`）。
+ * - `retry`：同一座稍後再送有機會（`retryable`）；要不要同時改用其他座看 {@link okRetryElsewhere}。
+ * - `elsewhere`：這一座不會收（政策、`pow`、`restricted`、`too-large`、`mute`），但別座可能收——改用其他座**試一次**。
+ * - `permanent`：哪一座都不會收（`invalid`、`stale`），放棄並回報。
  */
-const FULL = /^blocked:\s*(ceiling|quota):/;
+export type OkVerdict = "confirmed" | "retry" | "elsewhere" | "permanent";
 
 /**
- * 依 NIP-01 OK 機器可讀前綴（與 Cinderous 中繼的詞元）分類：
- * - accepted 或 `duplicate:` → 已確認（成功）。
- * - `blocked: ceiling:`／`blocked: quota:` → 暫時性（中繼滿了），退避重試並改用其他座（{@link okRetryElsewhere}）。
- * - `rate-limited`/`error`/未知 → 暫時性，退避重試。
- * - 其他 `blocked`/`invalid`/`pow`/`restricted`/`mute` → 永久性，放棄並回報。
+ * 依 NIP-01 OK 機器可讀前綴與 Cinderous 中繼的詞元分類，判斷交給 SDK（SDK ADR 0038／0147）。
  *
- * 🔴 詞元只加在前綴**後面**（ADR-0376）：沒有詞元的舊中繼與第三方中繼，判定與 v0.0.18 完全相同。
+ * 🔴 沒有詞元的舊中繼與第三方中繼照 NIP-01 前綴分類，SDK 的契約測試固定了對照表。
  */
 export function classifyOk(accepted: boolean, message: string): OkVerdict {
-  const m = message.trim().toLowerCase();
-  if (accepted || m.startsWith("duplicate")) return "confirmed";
-  if (FULL.test(m)) return "retry";
-  if (/^(blocked|invalid|pow|restricted|mute)\b/.test(m)) return "permanent";
-  return "retry";
+  if (accepted) return "confirmed";
+  const c = classifyRelayMessage(message);
+  if (c.kind === "duplicate") return "confirmed";
+  if (c.retryable) return "retry";
+  return c.tryOtherRelays ? "elsewhere" : "permanent";
 }
 
 /**
- * 這個拒收重送時要不要**改用其他座**（ADR-0378）：只有「中繼滿了」（`ceiling`／`quota`）才要——
- * 換一座就有空間。`rate-limited` 只退避、不換座：限速是對寄件人的，把量平移到別座只會連別座一起撞上限。
+ * 這個拒收重送時要不要**同時改用其他座**（ADR-0378、ADR-0429）：照 SDK 的 `tryOtherRelays`。
+ * `rate-limited` 不換座：限速是對寄件人的，把量平移到別座只會連別座一起撞上限。
  */
 export function okRetryElsewhere(message: string): boolean {
-  return FULL.test(message.trim().toLowerCase());
+  return classifyRelayMessage(message).tryOtherRelays;
+}
+
+/**
+ * 收下了，但只是**借用**（`warning: borrowed: …`，SDK ADR 0039）：中繼把它放在溢位區、最先被清掉。
+ * 要耐久就另外送一份到其他座（ADR-0429）。
+ */
+export function okBorrowed(accepted: boolean, message: string): boolean {
+  return accepted && classifyRelayMessage(message).kind === "borrowed";
 }
 
 /** {@link OutboxOptions.send} 的第二個參數：重送時的路由提示。 */
@@ -75,8 +81,10 @@ interface Entry {
   status: "queued" | "inflight";
   /** queued：最早可送時間；inflight：送出時間。 */
   at: number;
-  /** 上一次被回「中繼滿了」：重送時改用其他座（ADR-0378） */
+  /** 上一次的拒收建議換座（中繼滿了、政策拒收等）：重送時同時改用其他座（ADR-0378、ADR-0429） */
   elsewhere?: boolean;
+  /** 已經因為「這一座不收」改用其他座試過一次（ADR-0429） */
+  triedElsewhere?: boolean;
 }
 
 /** 發送外送匣：enqueue → pump（節流送出）→ onOk（確認/重試）→ onReconnect（補送）。 */
@@ -149,6 +157,23 @@ export class Outbox {
     const verdict = classifyOk(accepted, message);
     if (verdict === "confirmed") {
       this.entries.delete(eventId);
+      // 借用（ADR-0429）：收下了但不耐久，另外送一份到其他座；不再追蹤（第一份已經算送達）
+      if (okBorrowed(accepted, message)) this.opts.send(e.event, { elsewhere: true });
+      return;
+    }
+    if (verdict === "elsewhere") {
+      // 這一座不會收，別座可能收：改用其他座試一次；已經試過就判失敗（ADR-0429）
+      if (e.triedElsewhere) {
+        this.entries.delete(eventId);
+        this.opts.onDrop?.(e.event, message || "rejected");
+        return;
+      }
+      e.triedElsewhere = true;
+      e.attempts++;
+      e.status = "queued";
+      e.elsewhere = true;
+      e.at = this.opts.now();
+      this.pump(); // 不是暫時性的錯，不必退避：立刻改送
       return;
     }
     if (verdict === "permanent") {
