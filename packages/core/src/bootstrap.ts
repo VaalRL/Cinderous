@@ -4,6 +4,8 @@
 // 傳播以 Nostr 帶內為主、GitHub HTTP 為後備；採用前驗簽 + 防清空 + 較新才取代。
 // 純函式（無網路、無 I/O），供 core 測試與 client/worker 共用。
 
+import { normalizeRelayUrl } from "@cinderous/client/durability";
+
 import { RELAY_LIST_KIND } from "./constants.js";
 import type { NostrEvent } from "./event.js";
 import { finalizeEvent, verifyEvent } from "./sign.js";
@@ -39,19 +41,11 @@ export interface RelayListDoc {
 /** 採用清單所需的最小節點數（防自動化腳本清空 JSON）。 */
 export const MIN_LIST = 1;
 
-/** 正規化 relay URL（trim、去尾斜線、小寫 scheme+host）；非 ws(s) 回傳 undefined。 */
-export function normalizeRelay(url: string): string | undefined {
-  const u = url.trim().replace(/\/+$/, "");
-  if (!/^wss?:\/\//i.test(u)) return undefined;
-  try {
-    const parsed = new URL(u);
-    parsed.protocol = parsed.protocol.toLowerCase();
-    parsed.hostname = parsed.hostname.toLowerCase();
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return undefined;
-  }
-}
+/**
+ * 正規化 relay URL：只收 `ws://`／`wss://`，trim、主機小寫、去尾斜線；不合法回 undefined。
+ * 唯一來源是 SDK 的 `normalizeRelayUrl`（ADR-0430）：比原本多拒絕帶帳密的網址、去掉 `#片段`。
+ */
+export const normalizeRelay: (url: string) => string | undefined = normalizeRelayUrl;
 
 /** 正規化並驗證 entries（ADR-0069）：非法項濾除、URL 正規化去重；空集回 undefined。 */
 function normalizeEntries(value: unknown): RelayEntry[] | undefined {
