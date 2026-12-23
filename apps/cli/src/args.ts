@@ -64,7 +64,18 @@ export type Command =
    * 本地啟動器（ADR-0113）：服務已建置的靜態 App 並開瀏覽器。
    * **不需要私鑰**——私鑰在瀏覽器裡，不經過 CLI。
    */
-  | { cmd: "serve"; port: number; dir: string | undefined; open: boolean };
+  | { cmd: "serve"; port: number; dir: string | undefined; open: boolean }
+  /**
+   * 外部子指令（ADR-0428）：`cinder <名稱> …` → PATH 上的 `cinder-<名稱>`，其餘參數原封不動轉交。
+   * 找不到時由 main 報「未知指令」（64）。
+   */
+  | { cmd: "external"; name: string; args: string[] };
+
+/** 內建子指令；不在這裡的第一個參數才會去找外部程式。 */
+export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(["whoami", "send", "listen", "ask", "keygen", "serve", "help"]);
+
+/** 外部子指令的名稱：只接受小寫英數與 `-`，避免路徑或 shell 字元被拿去組檔名（ADR-0428 §5）。 */
+export const EXTERNAL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export class ArgError extends Error {}
 
@@ -164,6 +175,13 @@ export function resolveNsecSource(argv: string[], env: Record<string, string | u
 
 /** 解析命令列；`--help`／無參數 → help。不做任何 I/O。 */
 export function parseArgs(argv: string[], env: Record<string, string | undefined> = {}): Command {
+  // 外部子指令要**先**判斷（ADR-0428 §1）：否則 `cinder abeacomm --help` 會印出 cinder 自己的說明。
+  // 只看第一個 token：`cinder --relay x foo` 的 foo 不轉交（旗標屬於 cinder，不知道該不該一起轉）。
+  const first = argv[0];
+  if (first !== undefined && !first.startsWith("-") && !BUILTIN_COMMANDS.has(first)) {
+    if (!EXTERNAL_NAME.test(first)) throw new ArgError(`未知指令：${first}（可用：whoami / send / listen / ask / keygen / serve）`);
+    return { cmd: "external", name: first, args: argv.slice(1) };
+  }
   const positional = positionals(argv);
   const sub = positional[0];
   if (argv.includes("--version") || argv.includes("-v")) return { cmd: "version" };
@@ -237,6 +255,8 @@ export const HELP = `Cinderous CLI——無頭收發工具（ADR-0098）、agent
   cinder listen                        持續印出收到的訊息（JSON Lines）
   cinder ask <npub> <問題…>             送出並等對方回覆（ADR-0404）
   cinder keygen --out <路徑>            產生一把新私鑰寫進檔案，畫面只印 npub
+  cinder <名稱> …                       執行 PATH 上的 cinder-<名稱>（外部子指令，ADR-0428），例如
+                                        cinder abeacomm（Cinderous ABeacomm，另外安裝）
 
 serve（不需要私鑰——私鑰全程在瀏覽器裡）：
   --port <N>                           **會換掉 origin**：既有訊息/封存在原本的 port 底下才讀得到

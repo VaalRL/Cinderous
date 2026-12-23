@@ -53,7 +53,27 @@ describe("CLI 參數解析（ADR-0098）", () => {
   });
 
   it("未知指令 → 報錯（不亂猜）", () => {
-    expect(() => parseArgs(["delete-everything", ...F])).toThrow(/未知指令/);
+    // 名稱不合法：不去 PATH 找
+    for (const bad of ["Delete", "../x", "a;b", "a b", "x.exe", "-".repeat(1) + "x"]) {
+      if (bad.startsWith("-")) continue;
+      expect(() => parseArgs([bad, ...F])).toThrow(/未知指令/);
+    }
+    // 旗標之後才出現的未知字不轉交
+    expect(() => parseArgs(["--relay", "wss://r", "delete-everything"])).toThrow(/未知指令/);
+  });
+
+  it("外部子指令（ADR-0428）：第一個參數不是內建指令 → 原封不動轉交", () => {
+    expect(parseArgs(["abeacomm", "--help"])).toEqual({ cmd: "external", name: "abeacomm", args: ["--help"] });
+    expect(parseArgs(["abeacomm", "--version"])).toEqual({ cmd: "external", name: "abeacomm", args: ["--version"] });
+    expect(parseArgs(["abeacomm", "run", "--name", "r", "--", "claude", "--nsec-file", "x"])).toEqual({
+      cmd: "external",
+      name: "abeacomm",
+      args: ["run", "--name", "r", "--", "claude", "--nsec-file", "x"],
+    });
+    // 內建指令與 help 不受影響
+    expect(parseArgs(["help"])).toEqual({ cmd: "help" });
+    expect(parseArgs(["whoami", ...F]).cmd).toBe("whoami");
+    expect(HELP).toContain("cinder-<名稱>");
   });
 
   it("帶值旗標缺值 → 報錯", () => {
