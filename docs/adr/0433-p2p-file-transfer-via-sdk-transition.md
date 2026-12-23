@@ -151,3 +151,16 @@ App 已經用 `@cinderous/client` v0.95.0。信令（kind 21000）與 relay 檔�
   - Tauri `inbox::valid_handle` 是否收 64 字元 hex 檔名。
   - 各 WebView 的 DataChannel 單則上限。
   - App 自己的 relay 是否放行 kind 20079（只有選項 B 才相關）。
+
+## 實作紀錄（2026-12-23，階段一）
+
+- `packages/core/src/datachannel.ts`：二進位依第一個位元組分流——`0x01` 舊格式分塊、`0xCB` 交給 `onStreamFrame`、其他安靜丟掉（原本會報「二進位框架非法」，舊測試已改）。
+  `presence` 多一個 `fx`（收方只收字串、每個 16 字以內、最多 8 個）。
+- `packages/core/src/dc-stream.ts`：`createDcStream()` 在同一條 "buddy" 通道上掛 SDK `StreamTransfer`，用途 `cinder.file`；
+  `onEntry` 交出 `ReceivedFile`（`name`／`mime`／`origin` 只收字串、截長度），`onProgress` 接既有的節流與 `onIncomingProgress`。
+- `webrtc.ts`：第一個 0xCB 框到時才建收方；通道關閉時中斷進行中的工作階段；每則 `presence` 帶 `fx: ["s1"]`；
+  記下對方有沒有宣告（`peerStreamCapable`），**送檔仍一律用舊格式**。
+- **與上面決策的差異**：這一版的暫存是記憶體（單檔上限 100 MiB，8 MiB 以內直接交出位元組），OPFS／Tauri 的落盤暫存延到階段二之前補上。
+  所以能力字串 `s1` 的意思是「新格式、單檔 100 MiB 以內」。落盤補上後宣告新的能力字串，送方只在對方宣告過、且檔案不超過該能力的上限時才用新格式；超過就走舊格式。
+- **還沒做（階段二之前要做）**：通道一開就送一則 `presence`（現在要等下一次心跳，閒置時最多 5 分鐘）；落盤暫存與開機清理；送方。
+- 測試：core 8 項（真的 SDK 送方經假通道送小檔、9 MiB 大檔、超過上限拒收、meta 消毒、別的用途拒收、分流、`fx` 解析、舊讀者相容），engine 2 項（`fx` 送出與不往上傳、新格式檔經 `webrtc.ts` 收下）。
