@@ -26,6 +26,7 @@ export * from "./mention-suggest.js";
 export * from "./slash-command.js";
 export * from "./device-directory.js";
 export * from "./ek-envelope.js";
+export * from "./ek-keyring.js";
 export * from "./sticker-svg.js";
 export * from "./stickers.js";
 export * from "./custom-assets.js";

@@ -132,3 +132,15 @@ ADR-0432 把 Cinder EK 列為「另開 ADR」：要搬使用者本機存的 EK �
 - SDK 端是否已有使用者真的用 `CinderEkKeyring.exportState()` 存過資料（若有，SDK 自己也要相容舊形狀）。
 - `crypto_engines` 標籤目前在 SDK 對方實際怎麼選引擎（只讀了 `presets.ts`，沒讀協商流程）。
 - 學到對方 EK 的快取要放 SDK 還是 App，留待第 1 步的 SDK ADR 決定。
+
+## 實作紀錄（2026-12-23，第 1、2 步）
+
+- **SDK**：v0.96.0（SDK ADR 0151：`engines`、`exportEkKeys`、`addKeys`、空金鑰環、舊布林釘選）與 v0.97.0（SDK ADR 0152）。
+  實作 App 這端時發現清單少了兩項：手動換鑰（不管到期沒）與只修剪，補成 `rotate()`、`prune()`；空金鑰環 `rotate()`＝重新啟用。
+- **App**：
+  - `packages/core/src/ek-keyring.ts`：`ekKeyringFromFsKeys()` 照上面的遷移規則 1～4（逐把驗證、本機試解、轉回比對），失敗回 `{ error }`；`fsKeysFromEkKeyring()` 轉回同一形狀。
+  - `relay-backend.ts` 的 `pruneFs`、`enableFs`、`rotateEncryptionKey`、`receiveEkEnvelope` 改走 `viaEkKeyring()`；轉換失敗才退回原本的程式（保留為退路）。
+    收到的 EK 分發本身有問題（私鑰與公鑰不符、種子壞掉）時整份不收——原本會照收。
+  - **沒有換的**：解封候選仍用 `fsRecipientKeys`（與背景收件共用，ADR-0415）；10040 公告仍用 App 的 `buildEkAnnounce`（公告的 `crypto_engines` 標籤留到之後另議）；聯絡人的 EK、釘選、`seen` 不經過金鑰環。
+- **測試**：`ek-keyring.test.ts` 12 項——黃金向量 `golden/ek-keyring.golden.json`（古典單把、古典＋種子、current＋grace 內舊把、ADR-0403 沒種子的同一把、空的；每把附一則照現行送出路徑封的 wrap）、
+  壞資料四種、30 天輪替修剪等價、重新啟用、降版讀取。全套測試沒有任何一次走到退路。

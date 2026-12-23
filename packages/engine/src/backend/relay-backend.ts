@@ -194,6 +194,9 @@ import {
   readInboxRelayList,
   readPublicName,
   verifyEvent,
+  ekKeyringFromFsKeys,
+  fsKeysFromEkKeyring,
+  type CinderEkKeyring,
 } from "@cinderous/core";
 import { MUTE_PREFIX, fsRecipientKeys, mutedConvosOf } from "./inbox-watch.js"; // ADR-0415
 import { loadRelayCheck, recordAuthObservation } from "./relay-check.js"; // ADR-0275：A 層健檢
@@ -1515,9 +1518,23 @@ export class RelayChatBackend implements ChatBackend {
     this.storage.saveFsState(this.fsState);
     this.emitCapabilityGap(); // ADR-0397：開關前向保密、或別台同步過來，要求的能力就跟著變
   }
+  /**
+   * 自己的 EK 交給 SDK 的金鑰環處理（ADR-0434）：從 `fsState.keys` 建金鑰環（逐把驗證＋本機試解），`op` 動完轉回同一形狀。
+   * 轉換失敗（存檔裡有壞資料）回 undefined：呼叫端退回原本的程式，`fsState` 不被改寫。
+   */
+  private viaEkKeyring(op: (ring: CinderEkKeyring) => void): StoredFsState["keys"] | undefined {
+    const result = ekKeyringFromFsKeys(this.sk, this.fsState.keys);
+    if (!("ring" in result)) {
+      console.warn(`[fs] EK 金鑰環轉換失敗（${result.error}），沿用原本的程式`);
+      return undefined;
+    }
+    op(result.ring);
+    return fsKeysFromEkKeyring(result.ring);
+  }
+
   /** grace 刪除紀律（ADR-0245）：修剪逾 grace 的舊 EK（回收＝FS 真正生效）；有變才寫回。開機/輪替時呼叫。 */
   private pruneFs(): void {
-    const kept = pruneFsKeys(this.fsState.keys, Date.now());
+    const kept = this.viaEkKeyring((ring) => ring.prune()) ?? pruneFsKeys(this.fsState.keys, Date.now());
     if (kept.length === this.fsState.keys.length) return;
     this.fsState = { ...this.fsState, keys: kept };
     this.persistFs();
@@ -1545,6 +1562,12 @@ export class RelayChatBackend implements ChatBackend {
     const kp = pqKeyFromStored(key.pq);
     if (kp) this.pqCache.set(key.pq, kp);
     return kp;
+  }
+
+  /** 原本的生鑰方式（ADR-0434 轉換失敗時的退路）：古典＋後量子種子（ADR-0365）。 */
+  private newFsKey(): StoredFsState["keys"][number] {
+    const ek = generateEncryptionKey();
+    return { nsec: nsecEncode(ek.sk), pk: ek.pk, at: Date.now(), pq: encodePqSeed(generatePqSeed()) };
   }
 
   /** 我當前的 EK（最新一把）；未啟用/無金鑰回 undefined。`pq` 為其後量子那一半（可能沒有）。 */
@@ -1968,7 +1991,6 @@ export class RelayChatBackend implements ChatBackend {
   /** 啟用前向保密（ADR-0245，opt-in）：生成第一把 EK、掛 10040 訂閱、發 10040。冪等。 */
   enableFs(): void {
     if (this.fsState.enabled && this.myCurrentEk()) return;
-    const ek = generateEncryptionKey();
     this.fsState = {
       ...this.fsState,
       enabled: true,
@@ -1977,10 +1999,8 @@ export class RelayChatBackend implements ChatBackend {
       // ADR-0365：順帶生一顆 64-byte 的後量子種子。**現在就生**而不等公告開關翻開，
       // 因為種子要先透過 ADR-0322 S2 分發到每一台裝置；等到要用才生，第一週會沒得用。
       // 沒公告 ⇒ 沒有人會拿它加密給我 ⇒ 現在生是零風險的。
-      keys: [
-        ...this.fsState.keys,
-        { nsec: nsecEncode(ek.sk), pk: ek.pk, at: Date.now(), pq: encodePqSeed(generatePqSeed()) },
-      ],
+      // ADR-0434：金鑰環的 `rotate()` 生的就是這種（古典＋種子）；轉換失敗才走原本的程式。
+      keys: this.viaEkKeyring((ring) => ring.rotate()) ?? [...this.fsState.keys, this.newFsKey()],
     };
     this.persistFs();
     this.resubscribe(); // 掛上 `{kinds:[10040], authors:[聯絡人]}` 訂閱（搭 presence）
@@ -2342,6 +2362,25 @@ export class RelayChatBackend implements ChatBackend {
   private receiveEkEnvelope(event: NostrEvent): void {
     const keys = openEkEnvelope(event, this.deviceKey.sk, this.self.pubkey);
     if (!keys || keys.length === 0) return;
+    // ADR-0434：交給金鑰環合併（逐把驗證、ADR-0403 種子不洗掉、合併後修剪）
+    let viaRing: StoredFsState["keys"] | undefined;
+    let changedViaRing = false;
+    try {
+      viaRing = this.viaEkKeyring((ring) => {
+        changedViaRing = ring.addKeys(keys);
+      });
+    } catch (error) {
+      // 分發來的金鑰本身有問題（私鑰與公鑰不符、種子壞掉）：整份不收
+      console.warn(`[fs] 收到的 EK 分發格式不正確，略過：${String(error)}`);
+      return;
+    }
+    if (viaRing) {
+      if (!changedViaRing) return;
+      this.fsState = { ...this.fsState, keys: viaRing };
+      this.persistFs();
+      this.retryPendingFs(); // ADR-0325：EK 到貨 → 之前解不開的現在可能解得開
+      return;
+    }
     const byPk = new Map(this.fsState.keys.map((k) => [k.pk, k]));
     let changed = false;
     for (const k of keys) {
@@ -2513,19 +2552,11 @@ export class RelayChatBackend implements ChatBackend {
   /** 手動更換加密金鑰（ADR-0245）：生成新 EK（保留舊把至 grace，供解在途）、發新 10040。需先啟用。 */
   rotateEncryptionKey(): void {
     if (!this.fsState.enabled) return;
-    const ek = generateEncryptionKey();
-    this.fsState = {
-      ...this.fsState,
-      // ADR-0365：順帶生一顆 64-byte 的後量子種子。**現在就生**而不等公告開關翻開，
-      // 因為種子要先透過 ADR-0322 S2 分發到每一台裝置；等到要用才生，第一週會沒得用。
-      // 沒公告 ⇒ 沒有人會拿它加密給我 ⇒ 現在生是零風險的。
-      keys: [
-        ...this.fsState.keys,
-        { nsec: nsecEncode(ek.sk), pk: ek.pk, at: Date.now(), pq: encodePqSeed(generatePqSeed()) },
-      ],
-    };
+    // ADR-0434：金鑰環的 `rotate()` 換一把（古典＋種子，ADR-0365）並順帶修剪；轉換失敗才走原本的程式
+    const viaRing = this.viaEkKeyring((ring) => ring.rotate());
+    this.fsState = { ...this.fsState, keys: viaRing ?? [...this.fsState.keys, this.newFsKey()] };
     this.persistFs();
-    this.pruneFs(); // 換鑰時順帶修剪（前一輪逾 grace 的更舊 EK）
+    if (!viaRing) this.pruneFs(); // 換鑰時順帶修剪（前一輪逾 grace 的更舊 EK）
     this.publishEkAnnounce();
     this.publishEkEnvelope(); // ADR-0322 S2：新 EK 只送給目錄內的裝置
   }
