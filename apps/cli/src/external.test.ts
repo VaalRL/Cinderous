@@ -23,6 +23,19 @@ describe("外部子指令（ADR-0428）", () => {
     expect(seen).toEqual(["/a/cinder-abeacomm"]);
   });
 
+  it("相對路徑的 PATH 項目（. 、bin、Windows 的 \\tools 或 C:tools）不找", () => {
+    const seen: string[] = [];
+    findExternal("abeacomm", { env: { PATH: ".:bin:./x:/ok" }, platform: "linux", isExecutable: (p) => (seen.push(p), false) });
+    expect(seen).toEqual(["/ok/cinder-abeacomm"]);
+    const seenWin: string[] = [];
+    findExternal("abeacomm", {
+      env: { Path: ".;.\\bin;\\tools;C:tools;C:\\ok;\\\\srv\\share", PATHEXT: ".EXE" },
+      platform: "win32",
+      isExecutable: (p) => (seenWin.push(p), false),
+    });
+    expect(seenWin).toEqual(["C:\\ok\\cinder-abeacomm.exe", "\\\\srv\\share\\cinder-abeacomm.exe"]);
+  });
+
   it("Windows：依 PATHEXT 找 .exe／.com，不找批次檔", () => {
     expect(executableExtensions("win32", { PATHEXT: ".COM;.EXE;.BAT;.CMD;.VBS;.JS" })).toEqual([".com", ".exe"]);
     expect(executableExtensions("win32", { PATHEXT: ".CMD;.BAT" })).toEqual([".exe"]);

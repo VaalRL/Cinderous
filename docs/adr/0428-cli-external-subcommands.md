@@ -61,7 +61,7 @@
   名稱合法（`[a-z0-9][a-z0-9-]{0,63}`）就回 `{ cmd: "external", name, args: argv.slice(1) }`，不合法報「未知指令」。
   - 只看第一個 token、不看「第一個位置參數」：`cinder --relay x foo` 的旗標屬於 `cinder`，不知道該不該一起轉交，乾脆不轉。
 - `apps/cli/src/external.ts`：
-  - `findExternal`：依 PATH 順序找；**PATH 的空項目（目前目錄）不找**，避免在不信任的目錄被同名程式劫持。
+  - `findExternal`：依 PATH 順序找；**PATH 的空項目與相對路徑（`.`、`bin`；Windows 的 `\tools`、`C:tools`）都不找**——它們都相對於目前目錄，避免在不信任的目錄（例如剛 clone 的 repo）被同名程式劫持（相對路徑部分為 2026-12-23 審查後補上）。
   - **修正 §1**：Windows 依 `PATHEXT` 只找 `.exe`／`.com`，**不找 `.cmd`／`.bat`**。Node 不經 shell 執行不了批次檔，
     經 shell 又會讓參數被 `cmd.exe` 解讀（CVE-2024-27980 一類），與 §5「不經 shell」衝突。外部子指令在 Windows 要是原生執行檔
     （ABeacomm 本來就是）。

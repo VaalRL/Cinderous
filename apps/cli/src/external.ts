@@ -9,7 +9,7 @@
 
 import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { posix } from "node:path";
+import { posix, win32 } from "node:path";
 
 export interface FindOptions {
   env: Record<string, string | undefined>;
@@ -48,8 +48,10 @@ export function findExternal(name: string, opts: FindOptions): string | undefine
   const sep = platform === "win32" ? ";" : ":";
   const join_ = (dir: string, file: string) => (platform === "win32" ? `${dir.replace(/[\\/]+$/, "")}\\${file}` : posix.join(dir, file));
   for (const dir of pathVar.split(sep)) {
-    // 空字串代表目前目錄：不找（避免在不信任的目錄裡被同名程式劫持）
-    if (dir.trim() === "") continue;
+    // 空字串與相對路徑（`.`、`bin`）都相對於目前目錄：不找，避免在不信任的目錄（例如剛 clone 的 repo）
+    // 被同名程式劫持（審查 2026-12-23）
+    const isAbsolute = platform === "win32" ? win32.isAbsolute(dir) && /^([a-zA-Z]:[\\/]|\\\\)/.test(dir) : posix.isAbsolute(dir);
+    if (dir.trim() === "" || !isAbsolute) continue;
     for (const ext of executableExtensions(platform, env)) {
       const candidate = join_(dir, `cinder-${name}${ext}`);
       if (isExecutable(candidate)) return candidate;
