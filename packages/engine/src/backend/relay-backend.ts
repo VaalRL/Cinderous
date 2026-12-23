@@ -207,6 +207,13 @@ import { relayFileWarningFor, type RelayFileWarning } from "./file-gate.js"; // 
 import { fetchTurnWithFallback, turnEndpointCandidates, turnRefreshDelayMs } from "./turn-fetch.js";
 import { DEFAULT_MESSAGE_TTL_MS, offlineGapMs } from "../message-delivery.js"; // PRD §9／ADR-0364
 import { WebRtcCall } from "./webrtc-call.js";
+import { SdkCall } from "./sdk-call.js";
+
+/**
+ * 一對一通話用 SDK 的 `CallManager`（ADR-0435）。真機驗收（ADR-0424 那一輪的問題只在真機出現）通過之前，
+ * 舊的 `WebRtcCall` 留著當退路：改成 false 就回到舊實作。
+ */
+const USE_SDK_CALL = true;
 import { WebRtcTransfer } from "./webrtc.js";
 import { buildSnapshotContent, mergeSnapshotContent, parseSnapshotContent } from "../storage/cloud-snapshot.js";
 import { getDeviceId } from "../storage/device-id.js";
@@ -787,7 +794,7 @@ export class RelayChatBackend implements ChatBackend {
   private requests: { pubkey: PubkeyHex; name: string; relayUrl?: string; avatar?: string; title?: string }[];
   private groups: Group[];
   private readonly transfer: WebRtcTransfer;
-  private readonly call: WebRtcCall;
+  private readonly call: WebRtcCall | SdkCall;
   private handlers: ChatBackendEvents | null = null;
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   private renderTimer: ReturnType<typeof setInterval> | undefined;
@@ -952,7 +959,7 @@ export class RelayChatBackend implements ChatBackend {
       // 位元組才落得了盤。無 OPFS 的環境 `opfsFileSink()` 回 undefined ⇒ 整個不掛。
       this.buildFileSink(pool?.streamLargeFiles, pool?.fileSink),
     );
-    this.call = new WebRtcCall(
+    this.call = new (USE_SDK_CALL ? SdkCall : WebRtcCall)(
       this.sk,
       {
         publishCallSignal: (evt) => this.publishAddressed(evt),

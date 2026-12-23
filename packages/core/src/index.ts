@@ -56,6 +56,7 @@ export * from "./calendar.js";
 export * from "./date-detect.js";
 export * from "./datachannel.js";
 export * from "./dc-stream.js";
+export * from "./sdk-call.js";
 export * from "./hybrid-kem.js"; // 後量子 EK（ADR-0365；公告開關 EK_PQ_ANNOUNCE 預設關）
 export * from "./pairing.js";
 export * from "./at-rest.js";
