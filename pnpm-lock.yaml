@@ -236,8 +236,8 @@ importers:
   packages/core:
     dependencies:
       '@cinderous/client':
-        specifier: github:VaalRL/cinderous-sdk#v0.93.2
-        version: https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/83f5dc7450469d361dd4a325d3248e28ac1fb882(typescript@5.9.3)
+        specifier: github:VaalRL/cinderous-sdk#v0.94.0
+        version: https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/1fc5062db702174bd769356a5601e79c8ccf66fe(typescript@5.9.3)
       '@noble/ciphers':
         specifier: 2.4.0
         version: 2.4.0
@@ -310,8 +310,8 @@ importers:
   relay:
     dependencies:
       '@cinderous/client':
-        specifier: github:VaalRL/cinderous-sdk#v0.93.2
-        version: https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/83f5dc7450469d361dd4a325d3248e28ac1fb882(typescript@5.9.3)
+        specifier: github:VaalRL/cinderous-sdk#v0.94.0
+        version: https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/1fc5062db702174bd769356a5601e79c8ccf66fe(typescript@5.9.3)
       '@cinderous/core':
         specifier: workspace:*
         version: link:../packages/core
@@ -459,9 +459,9 @@ packages:
   '@capacitor/core@7.6.8':
     resolution: {integrity: sha512-x1xfxvNcTSnj6OoYaAB0n0a0HRvi5f2YjcVnMLxpMhbHDgGDAzzN9z8cnPCYV+SKTvqGF1hezHm82Op32XaAGg==}
 
-  '@cinderous/client@https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/83f5dc7450469d361dd4a325d3248e28ac1fb882':
-    resolution: {tarball: https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/83f5dc7450469d361dd4a325d3248e28ac1fb882}
-    version: 0.93.2
+  '@cinderous/client@https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/1fc5062db702174bd769356a5601e79c8ccf66fe':
+    resolution: {tarball: https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/1fc5062db702174bd769356a5601e79c8ccf66fe}
+    version: 0.94.0
     engines: {node: '>=20'}
     hasBin: true
     peerDependencies:
@@ -2183,7 +2183,7 @@ snapshots:
     dependencies:
       tslib: 2.8.1
 
-  '@cinderous/client@https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/83f5dc7450469d361dd4a325d3248e28ac1fb882(typescript@5.9.3)':
+  '@cinderous/client@https://codeload.github.com/VaalRL/cinderous-sdk/tar.gz/1fc5062db702174bd769356a5601e79c8ccf66fe(typescript@5.9.3)':
     dependencies:
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.4.0
