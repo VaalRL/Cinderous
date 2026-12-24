@@ -122,6 +122,21 @@ interface PeerConn {
   stream?: DcStream | undefined;
   /** 對方在 presence 宣告的新格式能力（ADR-0433；`s1`＝100 MiB 以內、`s2`＝落盤，同舊格式上限） */
   peerStreamCaps: readonly string[];
+  /**
+   * 底層連線已經死了（`failed`，或 `disconnected` 超過 DISCONNECT_GRACE_MS）。
+   * ⚠ 網路一斷，資料通道常常還停在 `open`：只看 `readyState` 會以為還活著、永遠不重談，
+   * 送檔寫進死掉的通道、停在 0%（真機驗收 2026-12-24）。
+   */
+  dead?: boolean;
+  /** `disconnected` 的寬限計時器：短暫抖動會自己恢復，撐過寬限期還沒恢復才算死 */
+  downTimer?: ReturnType<typeof setTimeout> | undefined;
+  /** 這條連線的通道開通過：之後斷了才自動重連（從沒連通過的對象，例如對稱型 NAT，不白送信令） */
+  everOpened?: boolean;
+}
+
+/** 通道真的能用：開著，而且底層連線沒死 */
+function channelUsable(peer: PeerConn | undefined): peer is PeerConn & { dc: RTCDataChannel } {
+  return !!(peer?.dc && peer.dc.readyState === "open" && !peer.dead);
 }
 
 /**
@@ -129,6 +144,13 @@ interface PeerConn {
  * 那條連線不會自己好。過了這段時間，打開對話會換一條新連線重談，自己等著的 offer 也不再擋住對方的。
  */
 const NEGOTIATION_STALE_MS = 10_000;
+/** `disconnected` 撐多久還沒恢復就當連線已死、換新連線重談（瀏覽器自己判成 `failed` 常要 30 秒以上） */
+const DISCONNECT_GRACE_MS = 8_000;
+/**
+ * 開通過的直連斷掉後，自動重談的等待時間（逐次拉長；用完就停，等使用者開對話或送檔）。
+ * 介面在「直連未建立」時會停用傳檔，沒有這一步就只能重開對話才接得回來（真機驗收 2026-12-24）。
+ */
+const RECONNECT_DELAYS_MS = [3_000, 10_000, 30_000, 60_000, 120_000];
 /** 記住最近處理過的信令事件 id（ADR-0384）：同一顆 offer 重播會讓剛談好的連線被換掉。 */
 const SEEN_SIGNALS_MAX = 256;
 
@@ -207,11 +229,11 @@ export class WebRtcTransfer {
    */
   private ensureNegotiation(peerPk: PubkeyHex): void {
     const existing = this.peers.get(peerPk);
-    if (existing) {
+    if (existing && !existing.dead) {
       if (existing.dc?.readyState === "open" || existing.makingOffer) return;
       if (existing.negotiatedAt !== undefined && Date.now() - existing.negotiatedAt < NEGOTIATION_STALE_MS) return; // 談判中
     }
-    const used = existing !== undefined && (existing.negotiatedAt !== undefined || existing.dc !== undefined);
+    const used = existing !== undefined && (existing.dead === true || existing.negotiatedAt !== undefined || existing.dc !== undefined);
     const peer = used ? this.replacePeer(peerPk, existing) : this.ensurePeer(peerPk);
     void this.startOffer(peerPk, peer);
   }
@@ -219,8 +241,9 @@ export class WebRtcTransfer {
   /** 換一條新連線（ADR-0384）：舊的先卸掉事件處理再關（不回報「直連中斷」，除非它原本是開著的）；待送的檔案帶過去。 */
   private replacePeer(peerPk: PubkeyHex, old: PeerConn): PeerConn {
     if (old.candTimer !== undefined) clearTimeout(old.candTimer);
+    if (old.downTimer !== undefined) clearTimeout(old.downTimer);
     old.pathTracker.reset();
-    const wasOpen = old.dc?.readyState === "open";
+    const wasOpen = old.dc?.readyState === "open" && !old.dead; // 已判死的，先前就報過「直連中斷」
     if (old.dc) {
       old.dc.onopen = old.dc.onclose = old.dc.onerror = old.dc.onmessage = null;
       try {
@@ -247,7 +270,7 @@ export class WebRtcTransfer {
   /** 若與對方的 P2P 通道已開，經其送出「正在輸入中」並回傳 true（卸載中繼）；否則 false。 */
   sendTyping(peerPk: PubkeyHex): boolean {
     const peer = this.peers.get(peerPk);
-    if (peer?.dc && peer.dc.readyState === "open") {
+    if (channelUsable(peer)) {
       peer.dc.send(encodeTyping());
       return true;
     }
@@ -262,7 +285,7 @@ export class WebRtcTransfer {
    */
   sendPresence(peerPk: PubkeyHex, p: { s: string; m: string; np: string; hb?: number }): boolean {
     const peer = this.peers.get(peerPk);
-    if (peer?.dc && peer.dc.readyState === "open") {
+    if (channelUsable(peer)) {
       peer.dc.send(encodeDcPresence(p.s, p.m, p.np, p.hb, dcStreamCapabilities(this.streamStore !== undefined))); // ADR-0433：宣告聽得懂新格式
       return true;
     }
@@ -272,7 +295,7 @@ export class WebRtcTransfer {
   /** 與對方是否有活的 P2P 資料通道（供心跳抑制判斷，ADR-0088）。 */
   hasOpenChannel(peerPk: PubkeyHex): boolean {
     const peer = this.peers.get(peerPk);
-    return !!(peer?.dc && peer.dc.readyState === "open");
+    return channelUsable(peer);
   }
 
   /**
@@ -317,7 +340,7 @@ export class WebRtcTransfer {
     // 進 outbox 就正規化為惰性來源（ADR-0346）：位元組檔包一層 subarray（零複製），
     // Blob 檔原樣帶入 ⇒ 底下的送出管線只需要認得一種東西。
     peer.outbox.push({ id, file: asFileStream(file), ...(origin !== undefined ? { origin } : {}) });
-    if (peer.dc && peer.dc.readyState === "open") {
+    if (channelUsable(peer)) {
       this.flush(peerPk, peer);
     } else {
       this.ensureNegotiation(peerPk); // 換新連線時待送的檔案會一起帶過去
@@ -358,6 +381,7 @@ export class WebRtcTransfer {
   close(): void {
     for (const peer of this.peers.values()) {
       if (peer.candTimer !== undefined) clearTimeout(peer.candTimer);
+      if (peer.downTimer !== undefined) clearTimeout(peer.downTimer);
       peer.pathTracker.reset();
       try {
         peer.pc.close();
@@ -366,6 +390,8 @@ export class WebRtcTransfer {
       }
     }
     this.peers.clear();
+    this.closed = true;
+    for (const pk of [...this.reconnects.keys()]) this.clearReconnect(pk);
   }
 
   private ensurePeer(peerPk: PubkeyHex): PeerConn {
@@ -448,16 +474,39 @@ export class WebRtcTransfer {
     pc.onconnectionstatechange = () => {
       // P2P 是盡力而為的加值通道（檔案／在線／輸入中）；失敗**不影響訊息**（文字走 relay）。
       // 跨網路／對稱型 NAT 連不起來屬預期，故**不對使用者報錯**、只記錄降級（ADR-0210）。
-      if (pc.connectionState === "failed") {
-        console.debug("[webrtc] P2P failed → degraded to relay", peerPk);
-        conn.pathTracker.reset(); // ADR-0344：連線沒了，排程中的探測沒有意義，清掉免得洩漏計時器
-        this.handlers.onConnectionState?.(peerPk, false); // ADR-0213：標題列晶片轉「直連未建立」
+      const state = pc.connectionState;
+      if (state === "disconnected") {
+        // 短暫抖動會自己恢復；撐過寬限期還沒好才當死（換網路、關 Wi-Fi 時常停在這裡不轉 failed）
+        conn.downTimer ??= setTimeout(() => {
+          conn.downTimer = undefined;
+          if (pc.connectionState === "disconnected") this.markDead(peerPk, conn);
+        }, DISCONNECT_GRACE_MS);
+        return;
       }
+      if (conn.downTimer !== undefined) {
+        clearTimeout(conn.downTimer);
+        conn.downTimer = undefined;
+      }
+      if (state === "failed") this.markDead(peerPk, conn);
     };
     // 由對方發起時，透過 ondatachannel 取得通道
     pc.ondatachannel = (ev) => this.attachChannel(peerPk, conn, ev.channel);
     this.peers.set(peerPk, conn);
     return conn;
+  }
+
+  /**
+   * 底層連線死了：報「直連未建立」；還有檔案等著送就立刻換新連線重談（不必等使用者重開對話）。
+   * 送到一半的那個檔，舊通道一關就會排回共用的 outbox（見 `flush`），新通道開了從斷點續傳。
+   */
+  private markDead(peerPk: PubkeyHex, conn: PeerConn): void {
+    if (this.peers.get(peerPk) !== conn || conn.dead) return;
+    console.debug("[webrtc] P2P failed → degraded to relay", peerPk);
+    conn.dead = true;
+    conn.pathTracker.reset(); // ADR-0344：連線沒了，排程中的探測沒有意義，清掉免得洩漏計時器
+    this.handlers.onConnectionState?.(peerPk, false); // ADR-0213：標題列晶片轉「直連未建立」
+    if (conn.outbox.length > 0 || conn.sending) this.ensureNegotiation(peerPk);
+    if (conn.everOpened) this.scheduleReconnect(peerPk);
   }
 
   private async startOffer(peerPk: PubkeyHex, peer: PeerConn): Promise<void> {
@@ -489,6 +538,31 @@ export class WebRtcTransfer {
   }
   private ownPk: PubkeyHex | undefined;
   private readonly seenSignals = new Set<string>();
+  /** 自動重連（ADR-0436）：每個對象已試幾次、下一次的計時器 */
+  private readonly reconnects = new Map<PubkeyHex, { attempts: number; timer?: ReturnType<typeof setTimeout> | undefined }>();
+
+  /** 開通過的直連斷了：排下一次自動重談（次數用完就停） */
+  private scheduleReconnect(peerPk: PubkeyHex): void {
+    const r = this.reconnects.get(peerPk) ?? { attempts: 0 };
+    if (r.timer !== undefined || r.attempts >= RECONNECT_DELAYS_MS.length) return;
+    const delay = RECONNECT_DELAYS_MS[r.attempts]!;
+    r.timer = setTimeout(() => {
+      r.timer = undefined;
+      r.attempts += 1;
+      if (this.closed || channelUsable(this.peers.get(peerPk))) return;
+      this.ensureNegotiation(peerPk);
+      this.scheduleReconnect(peerPk); // 這次沒談成的話，下一次再試（談成了 onOpen 會清掉）
+    }, delay);
+    (r.timer as unknown as { unref?: () => void }).unref?.();
+    this.reconnects.set(peerPk, r);
+  }
+
+  private clearReconnect(peerPk: PubkeyHex): void {
+    const r = this.reconnects.get(peerPk);
+    if (r?.timer !== undefined) clearTimeout(r.timer);
+    this.reconnects.delete(peerPk);
+  }
+  private closed = false;
 
   /** 這條通道上新格式的收方（ADR-0433 階段一）；控制框經同一條通道送回 */
   private streamOf(peerPk: PubkeyHex, peer: PeerConn): DcStream {
@@ -576,6 +650,8 @@ export class WebRtcTransfer {
       // ADR-0213：通道可用 → 標題列晶片亮起。ADR-0344：此刻還不知道走哪條路，先誠實報 unknown，
       // 探測有結果再補一則（UI 因此會看到同一條連線的多次 true——這是預期，不是抖動）。
       this.handlers.onConnectionState?.(peerPk, true, "unknown");
+      peer.everOpened = true;
+      this.clearReconnect(peerPk); // 接回來了：重連計數歸零
       peer.pathTracker.start(peer.pc);
       this.handlers.onChannelOpen?.(peerPk); // ADR-0433 階段二：馬上宣告能力，不等下一次心跳
       this.flush(peerPk, peer);
@@ -586,6 +662,12 @@ export class WebRtcTransfer {
       peer.stream?.close(); // ADR-0433：進行中的新格式工作階段算中斷
       peer.stream = undefined;
       this.handlers.onConnectionState?.(peerPk, false); // ADR-0213：直連中斷
+      // 還有檔案等著送：換新連線重談（送到一半的會在下一輪 pump 排回 outbox）
+      if (this.peers.get(peerPk) === peer && (peer.outbox.length > 0 || peer.sending)) {
+        peer.dead = true;
+        this.ensureNegotiation(peerPk);
+      }
+      if (this.peers.get(peerPk) === peer && peer.everOpened) this.scheduleReconnect(peerPk);
     };
     dc.onerror = () => this.handlers.onError(peerPk, "資料通道錯誤");
     if (dc.readyState === "open") onOpen();

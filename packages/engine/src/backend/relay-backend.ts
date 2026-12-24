@@ -5736,6 +5736,8 @@ export class RelayChatBackend implements ChatBackend {
   /** 開啟對話時主動建立 P2P 通道（讓後續輸入中等狀態可卸載中繼）。 */
   connectPeer(to: PubkeyHex): void {
     if (this.isBlocked(to)) return;
+    // 直連是盡力而為（ADR-0210）：沒有 WebRTC 的環境（node 測試、CLI）不建，也不丟例外到 UI
+    if (typeof RTCPeerConnection === "undefined") return;
     this.transfer.connect(to);
   }
 
