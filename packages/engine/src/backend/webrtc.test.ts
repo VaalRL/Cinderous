@@ -170,6 +170,52 @@ describe("WebRtcTransfer 連線死掉後重談", () => {
     expect(signals()).toBeGreaterThan(before);
   });
 
+  it("開通過的直連死掉 → 不必開對話，幾秒後自己換新連線重談（介面這時停用傳檔，等不到 sendFile）", async () => {
+    vi.useFakeTimers();
+    const { firstPc, signals } = mk();
+    firstPc.connectionState = "failed";
+    firstPc.onconnectionstatechange!();
+    const before = signals();
+    expect(lastPc).toBe(firstPc);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(lastPc).not.toBe(firstPc);
+    expect(signals()).toBeGreaterThan(before);
+  });
+
+  it("自動重連有上限：一直連不上就停，不會無止盡送信令", async () => {
+    vi.useFakeTimers();
+    const { firstPc } = mk();
+    firstPc.connectionState = "failed";
+    firstPc.onconnectionstatechange!();
+    const created = new Set<unknown>([firstPc]);
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(130_000);
+      created.add(lastPc);
+    }
+    // 5 次重談 ⇒ 最多 5 條新連線
+    expect(created.size).toBeLessThanOrEqual(6);
+    const settled = lastPc;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(lastPc).toBe(settled);
+  });
+
+  it("從沒連通過的對象失敗 → 不自動重連（對稱型 NAT 之類，重試也是白送信令）", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("RTCPeerConnection", StablePc);
+    const t = new WebRtcTransfer(generateSecretKey(), {
+      publishSignal: () => {},
+      onOutgoingProgress: () => {},
+      onIncoming: () => {},
+      onError: () => {},
+    });
+    t.connect(getPublicKey(generateSecretKey()));
+    const pc = lastPc!;
+    pc.connectionState = "failed";
+    pc.onconnectionstatechange!();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(lastPc).toBe(pc);
+  });
+
   it("已判死的連線上送檔 → 不寫進死通道，改重談", async () => {
     const { t, peer, firstPc, signals } = mk();
     const deadDc = lastDc!;
