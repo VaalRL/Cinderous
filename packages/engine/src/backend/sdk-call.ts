@@ -42,6 +42,11 @@ export class SdkCall {
     this.manager.onState((peer, state, media) => {
       this.peer = peer;
       handlers.onState(peer, state, media);
+      // 舊的 WebRtcCall 每次狀態改變都順便回報兩個方向（ADR-0338）；SDK 只在切換時回報。
+      // 不補的話 App 一直以為雙方只送語音：視訊不顯示、「開啟我的視訊」按了沒反應（真機驗收 2026-12-24）。
+      const local = this.manager.localMedia;
+      const remote = this.manager.remoteMedia;
+      if (local && remote) handlers.onMedia?.(local, remote);
     });
     this.manager.onMedia((local, remote) => handlers.onMedia?.(local, remote));
     this.manager.onCamera((facing) => handlers.onCamera?.(facing));

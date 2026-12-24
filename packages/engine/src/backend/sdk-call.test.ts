@@ -25,10 +25,11 @@ function setup(rtcConfig?: () => RTCConfiguration | undefined, blocked: string[]
   const aliceSk = generateSecretKey();
   const bobSk = generateSecretKey();
   const peers: Record<string, SdkCall> = {};
-  const log = { a: [] as [string | null, CallState, CallMedia | null][], b: [] as [string | null, CallState, CallMedia | null][], paths: [] as [string, string][] };
+  const log = { a: [] as [string | null, CallState, CallMedia | null][], b: [] as [string | null, CallState, CallMedia | null][], paths: [] as [string, string][], media: { a: [] as [CallMedia, CallMedia][], b: [] as [CallMedia, CallMedia][] } };
   const handlers = (me: "a" | "b", to: () => SdkCall): CallHandlers => ({
     publishCallSignal: (evt: NostrEvent) => setTimeout(() => to().onCallSignalEvent(evt), 0),
     onState: (peer, state, media) => log[me].push([peer, state, media]),
+    onMedia: (local, remote) => log.media[me].push([local, remote]),
     onLocalStream: () => {},
     onRemoteStream: () => {},
     onError: () => {},
@@ -79,6 +80,18 @@ describe("SdkCall（ADR-0435）", () => {
     await until(() => last(log.a) === "active" && last(log.b) === "active");
     a.setCamera({ facingMode: "environment" });
     await until(() => network.media.some((m) => JSON.stringify(m.constraints.video).includes("environment")));
+    a.close();
+    b.close();
+  });
+
+  it("視訊通話接通後兩邊都收到 onMedia(video, video)（App 靠它顯示畫面；真機驗收 2026-12-24 抓到漏報）", async () => {
+    const { a, b, bob, log } = setup();
+    a.startCall(bob, "video");
+    await until(() => last(log.b) === "incoming");
+    b.accept();
+    await until(() => last(log.a) === "active" && last(log.b) === "active");
+    expect(log.media.a.at(-1)).toEqual(["video", "video"]);
+    expect(log.media.b.at(-1)).toEqual(["video", "video"]);
     a.close();
     b.close();
   });
