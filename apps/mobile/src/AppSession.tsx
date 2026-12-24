@@ -981,6 +981,9 @@ export function AppSession({
     // 開對話＝真的看到了：推進本機已讀水位（ADR-0108，一律持久化）＋送已讀回條（ADR-0058 Tier 3，
     // 僅在回條開啟時）。未讀徽章由後端的 onUnread 推回，UI 不再自行歸零。
     backendRef.current?.markRead?.(id);
+    // 和桌面一樣：開一對一對話就主動建立直連（傳檔、輸入中走 P2P）。手機之前從沒呼叫，
+    // 直連一斷就只能等對方來談，傳檔卡在 0%（真機驗收 2026-12-24）。
+    if (!groups.some((g) => g.id === id)) backendRef.current?.connectPeer?.(id);
   };
   const back = (): void => {
     setScreen("main");

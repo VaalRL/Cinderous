@@ -85,6 +85,110 @@ describe("WebRtcTransfer 直連狀態回報（ADR-0213）", () => {
   });
 });
 
+// ── 網路斷掉後自己接回來（真機驗收 2026-12-24）──
+//
+// 關 Wi-Fi 再打開，資料通道常常還停在 `open`、底層連線卻已經死了。只看 `readyState` 會以為還活著：
+// 開對話不重談、送檔寫進死掉的通道停在 0%，要重開 App 才好。
+class StablePc extends FakePc {
+  signalingState = "stable"; // startOffer 只在 stable 時送出 offer
+}
+
+describe("WebRtcTransfer 連線死掉後重談", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const mk = () => {
+    vi.stubGlobal("RTCPeerConnection", StablePc);
+    lastDc = undefined;
+    lastPc = undefined;
+    const events: Array<[string, boolean]> = [];
+    let signals = 0;
+    const sk = generateSecretKey();
+    const peer = getPublicKey(generateSecretKey());
+    const t = new WebRtcTransfer(sk, {
+      publishSignal: () => void (signals += 1),
+      onOutgoingProgress: () => {},
+      onIncoming: () => {},
+      onError: () => {},
+      onConnectionState: (pk, c) => events.push([pk, c]),
+    });
+    t.connect(peer);
+    const firstPc = lastPc!;
+    lastDc!.readyState = "open";
+    lastDc!.onopen!();
+    return { t, peer, events, firstPc, signals: () => signals };
+  };
+  const flushPromises = () => new Promise((r) => setTimeout(r, 0));
+
+  it("disconnected 撐過寬限期 → 判死、報直連中斷；通道就算還 open 也不算可用", () => {
+    vi.useFakeTimers();
+    const { t, peer, events, firstPc } = mk();
+    firstPc.connectionState = "disconnected";
+    firstPc.onconnectionstatechange!();
+    expect(t.hasOpenChannel(peer)).toBe(true); // 寬限期內：可能只是抖一下
+    vi.advanceTimersByTime(8_000);
+    expect(events.at(-1)).toEqual([peer, false]);
+    expect(t.hasOpenChannel(peer)).toBe(false);
+  });
+
+  it("寬限期內恢復 connected → 不判死、不換連線", () => {
+    vi.useFakeTimers();
+    const { t, peer, firstPc } = mk();
+    firstPc.connectionState = "disconnected";
+    firstPc.onconnectionstatechange!();
+    firstPc.connectionState = "connected";
+    firstPc.onconnectionstatechange!();
+    vi.advanceTimersByTime(20_000);
+    expect(t.hasOpenChannel(peer)).toBe(true);
+    t.connect(peer);
+    expect(lastPc).toBe(firstPc);
+  });
+
+  it("判死後重開對話（connect）→ 換新連線送 offer，不被還停在 open 的舊通道擋住", async () => {
+    const { t, peer, firstPc, signals } = mk();
+    firstPc.connectionState = "failed";
+    firstPc.onconnectionstatechange!();
+    const before = signals();
+    t.connect(peer);
+    await flushPromises();
+    expect(lastPc).not.toBe(firstPc);
+    expect(signals()).toBeGreaterThan(before);
+  });
+
+  it("連線死掉時還有檔案在等 → 立刻換新連線重談（不必等使用者重開對話）", async () => {
+    const { t, peer, firstPc, signals } = mk();
+    // 舊通道還 open，但對方早就收不到了：先排一個檔
+    (lastDc as unknown as { bufferedAmount: number }).bufferedAmount = 2 << 20;
+    t.sendFile(peer, { name: "a.bin", mime: "x", bytes: new Uint8Array(16_384 * 2) });
+    const before = signals();
+    firstPc.connectionState = "failed";
+    firstPc.onconnectionstatechange!();
+    await flushPromises();
+    expect(lastPc).not.toBe(firstPc);
+    expect(signals()).toBeGreaterThan(before);
+  });
+
+  it("已判死的連線上送檔 → 不寫進死通道，改重談", async () => {
+    const { t, peer, firstPc, signals } = mk();
+    const deadDc = lastDc!;
+    const sent = vi.spyOn(deadDc, "send");
+    firstPc.connectionState = "failed";
+    firstPc.onconnectionstatechange!();
+    await flushPromises();
+    const before = signals();
+    const pcBefore = lastPc;
+    t.sendFile(peer, { name: "b.bin", mime: "x", bytes: new Uint8Array(100) });
+    await flushPromises();
+    expect(sent).not.toHaveBeenCalled();
+    // 判死當下沒有待送的檔 ⇒ 那時沒重談；這一送才重談
+    expect(pcBefore).toBe(firstPc);
+    expect(lastPc).not.toBe(firstPc);
+    expect(signals()).toBeGreaterThan(before);
+  });
+});
+
 // ── ADR-0344：ICE 路徑判定（直連 vs 經 TURN 中繼）──
 //
 // 為什麼要測到這一層：位元組走 TURN 是**按流量計費**的，而 ADR-0243 核可公共 TURN 的成本
