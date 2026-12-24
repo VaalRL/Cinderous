@@ -1047,7 +1047,6 @@ export function App(): JSX.Element {
       .finally(() => {
         slotBusyRef.current = false;
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contacts, slotQueue, backend, profilesState]);
   // ADR-0155：企業主身分建立後首次進入 → 自動開啟名冊管理（旗標跨越 Tauri reload；用後即清）。
   useEffect(() => {
@@ -2252,7 +2251,7 @@ export function App(): JSX.Element {
       timers.forEach(clearTimeout);
       watchers.forEach((w) => w.stop());
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只依開關／後端／背景身分清單的實際內容重建
+    // 只依開關／後端／背景身分清單的實際內容重建
   }, [bgInbox, backend, bgTargetsKey]);
   const profileLabel = (p: Profile): string => {
     const n = bgCounts[p.pubkey] ?? 0;

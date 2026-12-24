@@ -209,6 +209,7 @@
 | [0435](./0435-one-to-one-call-via-sdk.md) | **一對一通話改用 SDK 的 `CallManager`**：`SdkCall` 轉接（信令經 App 連線層 `ingest`、ICE 設定在 `rtc` 工廠併入）；舊 `WebRtcCall` 留作退路（`USE_SDK_CALL`）；真機驗收後才接受 | 提議中 |
 | [0434](./0434-cinder-ek-via-sdk-keyring-migration.md) | **Cinder EK 改用 SDK 的 `CinderEkKeyring`**：線上格式相同（ADR-0370 起共用 SDK 協定），但 SDK 公告會多宣告 `double-ratchet`；磁碟格式不動、執行時轉接；SDK 先補指定引擎、`addKeys` 等 | 已接受 |
 | [0436](./0436-p2p-reconnect-after-network-drop.md) | **直連在網路斷掉後自己接回來**：連線 `failed` 或 `disconnected` 超過 8 秒就判死（通道顯示 `open` 也不算可用）；有檔要送時立刻換新連線重談、送到一半的續傳；開通過的直連斷了依退避自動重談 5 次；手機開對話也主動建立直連 | 已接受 |
+| [0437](./0437-eslint-boundaries-and-promises.md) | **用 ESLint 鎖住模組邊界與漏掉的 Promise**：只開工具決定得了的規則（套件分層、漏掉的 `await`、hooks 相依），既有 122 處列入基準清單不得再增加，`pnpm lint` 接進 CI | 已接受 |
 | [0433](./0433-p2p-file-transfer-via-sdk-transition.md) | **P2P 檔案傳輸改用 SDK 的 transfer**：信令相同、DataChannel 框格式與碰撞讓步規則不相容；建議連線層留在 App、只把檔案協定換成 `StreamTransfer`，依首位元組分流，四階段過渡 | 已接受 |
 | [0432](./0432-sdk-duplicate-list-conclusions.md) | **App 與 SDK 重複清單的結論**：分類、網址正規化、10050／10002、外送匣已換；`KvStore`、`DeviceKeyVault`、路由、續取水位留在 App（理由逐項記錄）；通話 SDK 已補齊但 App 等實機驗收；檔案傳輸與 Cinder EK 另開 ADR；升 SDK v0.95.0 | 已接受 |
 | [0431](./0431-outbox-from-sdk.md) | **外送匣改用 SDK 的 `Outbox`**（SDK ADR 0148）：`packages/core/src/outbox.ts` 改為轉出 `@cinderous/client/durability` 並綁定 `NostrEvent`；路由與「冗餘座的拒收不算數」留在引擎；升 SDK v0.94.0 | 已接受 |

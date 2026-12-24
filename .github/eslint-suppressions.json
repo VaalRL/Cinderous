@@ -1,0 +1,273 @@
+{
+  "apps/cli/src/agent.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/cli/src/backend.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/App.tsx": {
+    "no-await-in-loop": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/demo/webrtc.ts": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "apps/desktop/src/native/bundle.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/native/ollama.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/native/tauri-storage.ts": {
+    "no-await-in-loop": {
+      "count": 4
+    }
+  },
+  "apps/desktop/src/native/wipe.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/ui/CallWindow.camera.test.tsx": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/ui/ComposerRewrite.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/ui/ConversationWindow.tsx": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "apps/desktop/src/ui/DeployWizard.test.tsx": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/ui/HistoryWindow.tsx": {
+    "no-await-in-loop": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/ui/SignIn.tsx": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/desktop/src/update-check.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/mobile/src/backend-sharding.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "apps/mobile/src/native/qr-scan.ts": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "apps/mobile/src/use-thread-session.test.tsx": {
+    "@typescript-eslint/no-floating-promises": {
+      "count": 3
+    }
+  },
+  "apps/website/src/entry-server.tsx": {
+    "react-hooks/rules-of-hooks": {
+      "count": 2
+    }
+  },
+  "apps/website/src/pages/Cli.test.tsx": {
+    "react-hooks/rules-of-hooks": {
+      "count": 2
+    }
+  },
+  "apps/website/src/pages/Compare.test.tsx": {
+    "react-hooks/rules-of-hooks": {
+      "count": 3
+    }
+  },
+  "apps/website/src/pages/Home.test.tsx": {
+    "react-hooks/rules-of-hooks": {
+      "count": 1
+    }
+  },
+  "apps/website/src/pages/Roadmap.test.tsx": {
+    "react-hooks/rules-of-hooks": {
+      "count": 2
+    }
+  },
+  "apps/website/src/pages/SelfHost.test.tsx": {
+    "react-hooks/rules-of-hooks": {
+      "count": 1
+    }
+  },
+  "apps/website/src/seo.test.ts": {
+    "react-hooks/rules-of-hooks": {
+      "count": 1
+    }
+  },
+  "packages/core/src/archive.test.ts": {
+    "no-await-in-loop": {
+      "count": 4
+    }
+  },
+  "packages/core/src/archive.ts": {
+    "no-await-in-loop": {
+      "count": 12
+    }
+  },
+  "packages/core/src/datachannel.test.ts": {
+    "no-await-in-loop": {
+      "count": 6
+    }
+  },
+  "packages/core/src/datachannel.ts": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "packages/core/src/dc-stream.ts": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "packages/core/src/pairing.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/calendar.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/group-fs-coverage.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/pairing-transport.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/relay-backend.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/relay-capacity-compat.test.ts": {
+    "no-await-in-loop": {
+      "count": 5
+    }
+  },
+  "packages/engine/src/backend/relay-sharded-ok.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/sdk-call.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/start-dedupe.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/backend/webrtc-call.test.ts": {
+    "no-await-in-loop": {
+      "count": 7
+    }
+  },
+  "packages/engine/src/backend/webrtc-call.ts": {
+    "no-await-in-loop": {
+      "count": 6
+    }
+  },
+  "packages/engine/src/backend/webrtc-glare.test.ts": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "packages/engine/src/backend/webrtc.test.ts": {
+    "no-await-in-loop": {
+      "count": 5
+    }
+  },
+  "packages/engine/src/backend/webrtc.ts": {
+    "no-await-in-loop": {
+      "count": 5
+    }
+  },
+  "packages/engine/src/image-sanitize.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/storage/archive.ts": {
+    "no-await-in-loop": {
+      "count": 4
+    }
+  },
+  "packages/engine/src/storage/export.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/storage/export.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/storage/extract-fsa.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  },
+  "packages/engine/src/storage/opfs-archive.ts": {
+    "no-await-in-loop": {
+      "count": 4
+    }
+  },
+  "packages/engine/src/storage/opfs-file-sink.ts": {
+    "no-await-in-loop": {
+      "count": 3
+    }
+  },
+  "relay/ops/quota-watch.ts": {
+    "no-await-in-loop": {
+      "count": 2
+    }
+  },
+  "relay/src/in-memory-network.test.ts": {
+    "no-await-in-loop": {
+      "count": 1
+    }
+  }
+}
