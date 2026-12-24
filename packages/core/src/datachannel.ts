@@ -66,6 +66,11 @@ export const FRAME_STREAM = 0xcb;
  * 舊版收 `presence` 只取 `s`／`m`／`np`／`hb`，多的欄位安靜略過。
  */
 export const DC_STREAM_CAPABILITY = "s1";
+/**
+ * 新格式＋**落盤暫存**（ADR-0433 階段二）：單檔上限同舊格式（1 GiB）。
+ * 宣告 `s2` 的一定也聽得懂 `s1`；送方挑對方宣告過的能力裡上限夠大的那個。
+ */
+export const DC_STREAM_CAPABILITY_DISK = "s2";
 /** `StreamTransfer` 上一般檔案的用途名 */
 export const DC_STREAM_PURPOSE = "cinder.file";
 

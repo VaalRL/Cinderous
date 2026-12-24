@@ -4,8 +4,11 @@ import {
   DataChannelReceiver,
   encodeDcPresence,
   createDcStream,
-  DC_STREAM_CAPABILITY,
+  dcStreamCapabilities,
+  streamLimitFor,
+  StreamInterruptedError,
   type DcStream,
+  type StreamingFileStore,
   asFileStream,
   fileSizeOf,
   fileBeginMessage,
@@ -66,6 +69,11 @@ export interface TransferHandlers {
    * 探測有結果且**與前次不同**才再發——所以同一條連線會收到多次 `true`，UI 要能吃重複。
    */
   onConnectionState?: (peer: PubkeyHex, connected: boolean, path?: IcePath) => void;
+  /**
+   * 資料通道剛打開（ADR-0433 階段二）：宿主趁這時送一則在線狀態，對方才馬上知道我們聽得懂新格式，
+   * 不必等下一次心跳（閒置時最多 5 分鐘）。
+   */
+  onChannelOpen?: (peer: PubkeyHex) => void;
 }
 
 /** 進行中的送檔工作（供進度回報）。 */
@@ -110,10 +118,10 @@ interface PeerConn {
   sending: boolean;
   /** 自己的 offer 正在產生、還沒設成本地描述（ADR-0384：判斷 offer 有沒有撞在一起）。 */
   makingOffer: boolean;
-  /** 新格式的收方（ADR-0433 階段一）：第一個 0xCB 框到時才建立 */
+  /** 新格式的收送方（ADR-0433）：第一個 0xCB 框到、或第一次用新格式送時才建立 */
   stream?: DcStream | undefined;
-  /** 對方在 presence 宣告過聽得懂新格式（ADR-0433）。階段一只記下來，送檔仍用舊格式 */
-  peerStreamCapable: boolean;
+  /** 對方在 presence 宣告的新格式能力（ADR-0433；`s1`＝100 MiB 以內、`s2`＝落盤，同舊格式上限） */
+  peerStreamCaps: readonly string[];
   /**
    * 底層連線已經死了（`failed`，或 `disconnected` 超過 DISCONNECT_GRACE_MS）。
    * ⚠ 網路一斷，資料通道常常還停在 `open`：只看 `readyState` 會以為還活著、永遠不重談，
@@ -150,6 +158,11 @@ const SEEN_SIGNALS_MAX = 256;
 const RESUME_WAIT_MS = 400;
 /** 單一檔案的重試次數上限。 */
 const MAX_RESEND_ATTEMPTS = 3;
+/**
+ * ADR-0433 階段二：對方宣告過新格式的能力、檔案又不超過那個能力的上限時，用新格式（SDK `StreamTransfer`）送。
+ * 真機互傳驗收通過之前可以改成 false 退回只送舊格式（收仍兩種都收）。
+ */
+const SEND_STREAM_FORMAT = true;
 
 const HIGH_WATER = 1 << 20; // 1 MiB：超過就暫緩送出，避免撐爆緩衝
 const CHUNK_SIZE = 16_384;
@@ -201,6 +214,8 @@ export class WebRtcTransfer {
     private readonly rtcConfig?: RTCConfiguration | (() => RTCConfiguration | undefined),
     /** 收檔串流落盤的去處（ADR-0347）；未提供＝一律走記憶體。 */
     private readonly openSink?: OpenFileSink,
+    /** 新格式收檔的落盤暫存（ADR-0433 階段二）；未提供＝記憶體暫存、只宣告 `s1` */
+    private readonly streamStore?: StreamingFileStore,
   ) {}
 
   /** 主動建立與對方的 P2P 通道（開啟對話時呼叫，讓後續狀態/輸入中可走 P2P）。 */
@@ -271,7 +286,7 @@ export class WebRtcTransfer {
   sendPresence(peerPk: PubkeyHex, p: { s: string; m: string; np: string; hb?: number }): boolean {
     const peer = this.peers.get(peerPk);
     if (channelUsable(peer)) {
-      peer.dc.send(encodeDcPresence(p.s, p.m, p.np, p.hb, [DC_STREAM_CAPABILITY])); // ADR-0433：宣告聽得懂新格式
+      peer.dc.send(encodeDcPresence(p.s, p.m, p.np, p.hb, dcStreamCapabilities(this.streamStore !== undefined))); // ADR-0433：宣告聽得懂新格式
       return true;
     }
     return false;
@@ -395,7 +410,7 @@ export class WebRtcTransfer {
             ),
           onTyping: () => this.handlers.onTyping?.(peerPk),
           onPresence: (p) => {
-            conn.peerStreamCapable = p.fx?.includes(DC_STREAM_CAPABILITY) ?? false;
+            conn.peerStreamCaps = p.fx ?? [];
             const { fx: _fx, ...presence } = p;
             this.handlers.onPresence?.(peerPk, presence);
           },
@@ -429,7 +444,7 @@ export class WebRtcTransfer {
       negotiatedAt: undefined,
       resumeWaiters: new Map(),
       peerUnderstandsV2: false,
-      peerStreamCapable: false,
+      peerStreamCaps: [],
       sending: false,
       makingOffer: false,
       candBatch: new CandidateBatch(),
@@ -553,16 +568,75 @@ export class WebRtcTransfer {
   private streamOf(peerPk: PubkeyHex, peer: PeerConn): DcStream {
     peer.stream ??= createDcStream(
       peerPk,
-      (data) => {
-        if (peer.dc?.readyState === "open") peer.dc.send(data as Uint8Array<ArrayBuffer>);
-      },
+      (data) => this.sendWithBackpressure(peer, data),
       {
         onFile: (file) => this.handlers.onIncoming(peerPk, file),
         onProgress: (id, received, size) =>
           this.throttled(id, received, size, () => this.handlers.onIncomingProgress?.(peerPk, id, received, size)),
       },
+      {
+        ...(this.streamStore ? { store: this.streamStore } : {}),
+        ...(this.openSink ? { openSink: this.openSink } : {}),
+      },
     );
     return peer.stream;
+  }
+
+  /**
+   * 新格式的框經這裡送（ADR-0433 階段二）：通道緩衝超過高水位就等它排空，大檔才不會把緩衝撐爆。
+   * 等待用排空事件加保險計時器（同舊格式 `flush` 的理由：事件可能剛好錯過）。通道關了就丟掉——SDK 那邊會收到關閉。
+   */
+  private async sendWithBackpressure(peer: PeerConn, data: Uint8Array): Promise<void> {
+    for (;;) {
+      const dc = peer.dc;
+      if (!dc || dc.readyState !== "open") return;
+      if ((dc.bufferedAmount ?? 0) <= HIGH_WATER) {
+        dc.send(data as Uint8Array<ArrayBuffer>);
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          dc.removeEventListener("bufferedamountlow", done);
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, DRAIN_FALLBACK_MS);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        dc.addEventListener("bufferedamountlow", done);
+      });
+    }
+  }
+
+  /**
+   * 用新格式送一個檔（ADR-0433 階段二）。中斷就排回 outbox 等通道再開（大檔續傳由 SDK 做：收方回報已有多少）；
+   * 其他失敗收斂成使用者看得到的錯誤（同舊格式 `pump` 的處理）。
+   */
+  private sendViaStream(peerPk: PubkeyHex, peer: PeerConn, job: OutJob, size: number): void {
+    const stream = this.streamOf(peerPk, peer);
+    stream
+      .sendFile({ id: job.id, file: job.file, ...(job.origin !== undefined ? { origin: job.origin } : {}) }, (sent) =>
+        this.throttled(job.id, sent, size, () => this.handlers.onOutgoingProgress(peerPk, job.id, sent, size)),
+      )
+      .then(() => this.handlers.onOutgoingProgress(peerPk, job.id, size, size))
+      .catch((e: unknown) => {
+        if (e instanceof StreamInterruptedError && (job.attempts ?? 0) < MAX_RESEND_ATTEMPTS) {
+          peer.outbox.unshift({ ...job, attempts: (job.attempts ?? 0) + 1 });
+          return; // 不報錯：可續傳的中斷
+        }
+        this.handlers.onError(
+          peerPk,
+          e instanceof FileSourceUnavailableError
+            ? `送不出「${e.fileName}」：檔案已不在原來的位置`
+            : e instanceof StreamInterruptedError
+              ? "傳輸中斷"
+              : `送檔失敗：${e instanceof Error ? e.message : String(e)}`,
+        );
+        this.handlers.onOutgoingProgress(peerPk, job.id, 0, size);
+      })
+      .finally(() => {
+        peer.sending = false;
+        this.flush(peerPk, peer);
+      });
   }
 
   private attachChannel(peerPk: PubkeyHex, peer: PeerConn, dc: RTCDataChannel): void {
@@ -579,6 +653,7 @@ export class WebRtcTransfer {
       peer.everOpened = true;
       this.clearReconnect(peerPk); // 接回來了：重連計數歸零
       peer.pathTracker.start(peer.pc);
+      this.handlers.onChannelOpen?.(peerPk); // ADR-0433 階段二：馬上宣告能力，不等下一次心跳
       this.flush(peerPk, peer);
     };
     dc.onopen = onOpen;
@@ -698,6 +773,11 @@ export class WebRtcTransfer {
     if (!job) return;
     peer.sending = true;
     const size = fileSizeOf(job.file);
+    // ADR-0433 階段二：對方聽得懂新格式、而且收得下這個大小 → 用新格式
+    if (SEND_STREAM_FORMAT && size <= streamLimitFor(peer.peerStreamCaps, job.origin !== undefined)) {
+      this.sendViaStream(peerPk, peer, job, size);
+      return;
+    }
     // 整檔雜湊只在對端回過能力回執時才算：不算就不必為了雜湊從第 0 位元組重讀一遍
     // （續傳時那是白花的本機 I/O），也不會送出對方不認得的訊息。
     let sha: string | undefined;

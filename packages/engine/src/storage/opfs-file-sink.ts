@@ -28,7 +28,7 @@ function safeName(id: string): string {
   return `${clean || "f"}.part`;
 }
 
-async function inboxDir(): Promise<FileSystemDirectoryHandle> {
+export async function inboxDir(): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
   return await root.getDirectoryHandle(INBOX_DIR, { create: true });
 }

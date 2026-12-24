@@ -202,11 +202,19 @@ import { MUTE_PREFIX, fsRecipientKeys, mutedConvosOf } from "./inbox-watch.js"; 
 import { loadRelayCheck, recordAuthObservation } from "./relay-check.js"; // ADR-0275：A 層健檢
 import { buildRtcConfig } from "./rtc-config.js";
 import { opfsFileSink } from "../storage/opfs-file-sink.js"; // ADR-0347：收檔串流落盤
+import { opfsStreamStore } from "../storage/opfs-stream-store.js"; // ADR-0433：新格式收檔的落盤暫存
 import type { IcePath } from "./ice-path.js"; // ADR-0344
 import { relayFileWarningFor, type RelayFileWarning } from "./file-gate.js"; // ADR-0344
 import { fetchTurnWithFallback, turnEndpointCandidates, turnRefreshDelayMs } from "./turn-fetch.js";
 import { DEFAULT_MESSAGE_TTL_MS, offlineGapMs } from "../message-delivery.js"; // PRD §9／ADR-0364
 import { WebRtcCall } from "./webrtc-call.js";
+import { SdkCall } from "./sdk-call.js";
+
+/**
+ * 一對一通話用 SDK 的 `CallManager`（ADR-0435）。真機驗收（ADR-0424 那一輪的問題只在真機出現）通過之前，
+ * 舊的 `WebRtcCall` 留著當退路：改成 false 就回到舊實作。
+ */
+const USE_SDK_CALL = true;
 import { WebRtcTransfer } from "./webrtc.js";
 import { buildSnapshotContent, mergeSnapshotContent, parseSnapshotContent } from "../storage/cloud-snapshot.js";
 import { getDeviceId } from "../storage/device-id.js";
@@ -787,7 +795,7 @@ export class RelayChatBackend implements ChatBackend {
   private requests: { pubkey: PubkeyHex; name: string; relayUrl?: string; avatar?: string; title?: string }[];
   private groups: Group[];
   private readonly transfer: WebRtcTransfer;
-  private readonly call: WebRtcCall;
+  private readonly call: WebRtcCall | SdkCall;
   private handlers: ChatBackendEvents | null = null;
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   private renderTimer: ReturnType<typeof setInterval> | undefined;
@@ -945,14 +953,20 @@ export class RelayChatBackend implements ChatBackend {
       onError: (peer, reason) => this.handlers?.onFileError?.(peer, reason),
       // ADR-0213 直連狀態 ＋ ADR-0344 路徑（direct/relay/unknown）一併轉發給前端。
       onConnectionState: (peer, connected, path) => this.handlers?.onPeerConnection?.(peer, connected, path),
+      // ADR-0433 階段二：通道一開就送在線狀態（帶新格式能力）。只送聯絡人（同心跳）；隱身時不送——對方就照舊用舊格式送來
+      onChannelOpen: (peer) => {
+        if (this.isContact(peer)) this.sendPresenceState(peer);
+      },
       },
       () => this.rtcConfig(),
       // ADR-0347：收檔大檔串流落盤（OPFS）。
       // ⚠ 帶 `origin` 的儲存槽檔案（ADR-0161）回 `null` ⇒ 走記憶體——企業主端要拿整份
       // 位元組才落得了盤。無 OPFS 的環境 `opfsFileSink()` 回 undefined ⇒ 整個不掛。
       this.buildFileSink(pool?.streamLargeFiles, pool?.fileSink),
+      // ADR-0433 階段二：新格式收檔的落盤暫存（沒有 OPFS＝記憶體，只宣告 `s1`）
+      pool?.streamLargeFiles === false ? undefined : opfsStreamStore(),
     );
-    this.call = new WebRtcCall(
+    this.call = new (USE_SDK_CALL ? SdkCall : WebRtcCall)(
       this.sk,
       {
         publishCallSignal: (evt) => this.publishAddressed(evt),

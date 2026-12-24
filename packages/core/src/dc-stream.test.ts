@@ -106,3 +106,116 @@ describe("資料通道分流與能力宣告（ADR-0433）", () => {
     expect(msg).toMatchObject({ t: "presence", s: "online", m: "m", np: "np", hb: 1000 });
   });
 });
+
+describe("新格式階段二（ADR-0433）", () => {
+  it("能力與上限：s2 → 1 GiB、只有 s1 → 100 MiB、都沒有 → 0", async () => {
+    const { streamLimitFor, dcStreamCapabilities, DC_STREAM_DISK_MAX_ENTRY_BYTES } = await import("./dc-stream.js");
+    expect(streamLimitFor(["s1", "s2"])).toBe(DC_STREAM_DISK_MAX_ENTRY_BYTES);
+    expect(streamLimitFor(["s1"])).toBe(DC_STREAM_MAX_ENTRY_BYTES);
+    expect(streamLimitFor([])).toBe(0);
+    expect(dcStreamCapabilities(true)).toEqual(["s1", "s2"]);
+    expect(dcStreamCapabilities(false)).toEqual(["s1"]);
+    // 儲存槽檔案（帶 origin）收方放記憶體：不適用落盤的 1 GiB
+    expect(streamLimitFor(["s1", "s2"], true)).toBe(DC_STREAM_MAX_ENTRY_BYTES);
+  });
+
+  it("落盤暫存依對象分開：兩個人同時傳同一個檔案（同一個雜湊）不會寫進同一份暫存", async () => {
+    const { MemoryStreamingStore, scopeStreamStore } = await import("./dc-stream.js");
+    const shared = new MemoryStreamingStore();
+    const alice = scopeStreamStore(shared, "a".repeat(64));
+    const carol = scopeStreamStore(shared, "c".repeat(64));
+    await alice.append("same-sha", new Uint8Array([1, 2, 3]));
+    await carol.append("same-sha", new Uint8Array([9]));
+    expect(await alice.size("same-sha")).toBe(3);
+    expect(await carol.size("same-sha")).toBe(1);
+    expect([...(await alice.read("same-sha"))]).toEqual([1, 2, 3]);
+    await carol.delete("same-sha");
+    expect(await alice.size("same-sha")).toBe(3);
+  });
+
+  /** 兩個 createDcStream 互接：A 送、B 收 */
+  function pair(bOpts: Parameters<typeof createDcStream>[3] = {}) {
+    const files: ReceivedFile[] = [];
+    let a!: ReturnType<typeof createDcStream>;
+    let b!: ReturnType<typeof createDcStream>;
+    a = createDcStream("b", (d) => {
+      const copy = d.slice();
+      queueMicrotask(() => b.feed(copy));
+    }, { onFile: () => {} });
+    b = createDcStream("a", (d) => {
+      const copy = d.slice();
+      queueMicrotask(() => a.feed(copy));
+    }, { onFile: (f) => files.push(f) }, bOpts);
+    return { a, b, files };
+  }
+
+  it("sendFile：小檔送到對方，名稱、類型、origin 帶過去，進度到 100%", async () => {
+    const { a, files } = pair();
+    const bytes = new TextEncoder().encode("hi there");
+    const progress: number[] = [];
+    await a.sendFile({ id: "t1", file: { name: "h.txt", mime: "text/plain", size: bytes.length, slice: async (o, l) => bytes.subarray(o, o + l) }, origin: "slot:1" }, (s) => progress.push(s));
+    expect(files[0]).toMatchObject({ id: "t1", name: "h.txt", mime: "text/plain", origin: "slot:1", size: bytes.length });
+    expect(new TextDecoder().decode(files[0]!.bytes)).toBe("hi there");
+    expect(progress.at(-1)).toBe(bytes.length);
+  });
+
+  it("有落盤暫存＋落腳處：大檔（9 MiB）收齊後複製進落腳處，交出 sink 而不是位元組", async () => {
+    const { MemoryStreamingStore } = await import("./dc-stream.js");
+    const written = new Map<number, Uint8Array>();
+    let closed = false;
+    const { a, files } = pair({
+      store: new MemoryStreamingStore(),
+      openSink: () => ({
+        write: (offset, chunk) => void written.set(offset, chunk.slice()),
+        close: () => {
+          closed = true;
+          return { handle: "inbox-1.part" };
+        },
+        abort: () => {},
+      }),
+    });
+    const bytes = new Uint8Array(9 * 1024 * 1024).map((_, i) => i % 253);
+    await a.sendFile({ id: "big", file: { name: "big.bin", mime: "application/octet-stream", size: bytes.length, slice: async (o, l) => bytes.subarray(o, o + l) } });
+    expect(files[0]).toMatchObject({ id: "big", size: bytes.length, sink: { handle: "inbox-1.part" } });
+    expect(files[0]!.bytes).toBeUndefined();
+    expect(closed).toBe(true);
+    const total = [...written.values()].reduce((n, c) => n + c.length, 0);
+    expect(total).toBe(bytes.length);
+    expect(Buffer.from(written.get(1024 * 1024)!).equals(Buffer.from(bytes.subarray(1024 * 1024, 2 * 1024 * 1024)))).toBe(true);
+  });
+
+  it("帶 origin 的大檔（儲存槽，ADR-0161）：不進落腳處，照舊交出位元組", async () => {
+    const { MemoryStreamingStore } = await import("./dc-stream.js");
+    let opened = false;
+    const { a, files } = pair({
+      store: new MemoryStreamingStore(),
+      openSink: () => {
+        opened = true;
+        return null;
+      },
+    });
+    const bytes = new Uint8Array(9 * 1024 * 1024);
+    await a.sendFile({ id: "slot", origin: "slot:2", file: { name: "s.bin", mime: "x/y", size: bytes.length, slice: async (o, l) => bytes.subarray(o, o + l) } });
+    expect(opened).toBe(false);
+    expect(files[0]!.bytes?.length).toBe(bytes.length);
+  });
+
+  it("帶 origin 又超過 100 MiB：送資料之前就拒收（只讀了算雜湊那一遍）", async () => {
+    const { MemoryStreamingStore } = await import("./dc-stream.js");
+    const { a, files } = pair({ store: new MemoryStreamingStore(), openSink: () => null });
+    const size = DC_STREAM_MAX_ENTRY_BYTES + 1;
+    let read = 0;
+    const file = {
+      name: "s.bin",
+      mime: "x/y",
+      size,
+      slice: async (_o: number, l: number) => {
+        read += l;
+        return new Uint8Array(l);
+      },
+    };
+    await expect(a.sendFile({ id: "slot-big", origin: "slot:3", file })).rejects.toThrow(/對方沒收下/);
+    expect(files).toEqual([]);
+    expect(read).toBeLessThanOrEqual(size);
+  });
+});
