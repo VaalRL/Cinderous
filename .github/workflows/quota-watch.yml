@@ -1,6 +1,6 @@
 name: 錨點額度警示（ADR-0427）
 
-# 每 3 小時查兩座錨點的 Cloudflare 免費方案當日用量（00:00 UTC 重算），
+# 查兩座錨點的 Cloudflare 免費方案當日用量（00:00 UTC 重算），
 # 任一項到 70% 就開一張 issue（同一天只開一張，之後的檢查補留言）。
 #
 # 起因：2026-10-22 錨點 1 的 DO 讀取列數在 00–05 UTC 就用完，之後整天停擺，直到有人發現。
@@ -10,10 +10,11 @@ name: 錨點額度警示（ADR-0427）
 #   CF_QUOTA_2_ACCOUNT／CF_QUOTA_2_TOKEN   錨點 2
 # 查詢失敗（token 過期、帳號錯）＝ job 變紅、GitHub 寄信——查不到不能當成沒事。
 #
-# 排程錯開整點（:41），理由同 relay-health.yml（ADR-0350）。
+# **排程已拿掉（2026-12-24），目前只能手動執行。** 四個 secrets 一直沒設，排程每 3 小時失敗一次、
+# 只會寄失敗信。secrets 設好並手動跑過一次之後，把下面的排程加回來：
+#   schedule:
+#     - cron: "41 */3 * * *"   # 錯開整點，理由同 relay-health.yml（ADR-0350）
 on:
-  schedule:
-    - cron: "41 */3 * * *"
   workflow_dispatch:
 
 permissions:
