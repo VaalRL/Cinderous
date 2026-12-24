@@ -12,6 +12,7 @@
     "test": "pnpm -r test",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "lint": "eslint packages apps relay --max-warnings 0 --suppressions-location .github/eslint-suppressions.json",
     "version:sync": "node scripts/version-sync.mjs",
     "version:check": "node scripts/version-sync.mjs --check",
     "release:notes": "node scripts/release-notes.mjs",
@@ -26,5 +27,10 @@
         "react-native"
       ]
     }
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript-eslint": "^8.77.0"
   }
 }
